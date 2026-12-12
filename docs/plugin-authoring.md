@@ -8,14 +8,10 @@ so fixes preserve comments, strings and unrelated tokens.
 
 ## Start with one rule
 
-1. Copy [the guest](../tests/guest) into a new project, excluding `target`
-   and the local lockfile. Install the Wasm target with
-   `rustup target add wasm32-unknown-unknown` in the new project.
-   Rename the package and update the crate imports
-   in the tests. Keep `cdylib` for Wasm and `rlib` for native tests.
-2. In the copied manifest, replace the relative SDK dependency with a Git
-   pin. This example uses the first standalone protocol revision. Match the
-   revision used by your target host when changing protocol features.
+1. Copy [the guest](../tests/guest) without `target` or `Cargo.lock`.
+   Rename the package and its test imports. Keep `cdylib` for Wasm and
+   `rlib` for native tests. Run `rustup target add wasm32-unknown-unknown`.
+2. Replace the SDK path with a Git pin matching your host. For example,
 
    ```toml
    biome_plugin_sdk = { git = "https://github.com/metalshark/biome-plugin-sdk", rev = "8a129251296c229e5bd5cf9436a41f5a97e9d7cb" }
@@ -25,27 +21,57 @@ so fixes preserve comments, strings and unrelated tokens.
    `SyncPluginHandler`. Give the language its own ID in `lint_info`. Return
    a resolved configuration that serializes to an object. An empty struct
    with braces serializes to `{}`, while a unit struct gives `null`.
-4. Implement formatting and a single diagnostic first. Start with
+4. Start with formatting and one diagnostic. Use
    `biome_plugin_sdk::generate_plugin_code!(MyPlugin, MyPlugin::default(), Configuration);`.
-   Keep one export macro. Add a capability only when its method and a test
-   are ready. Remove tests for capabilities you intentionally leave out.
-5. Run `cargo test`, then `cargo build --release --target wasm32-unknown-unknown`
-   in the new project. Put the resulting module next to a local
-   `dprint.json` like the one below. Replace the filename and extension,
-   run `dprint fmt` on a disposable fixture, inspect the output, then run
-   `dprint check` to verify stability.
+   Add optional exports as you implement and test them.
+5. Run `cargo test` and `cargo build --release --target wasm32-unknown-unknown`.
+   Copy the built module into a disposable directory as `plugin.wasm`.
 
-   ```json
-   {
-     "plugins": ["./sdk_guest.wasm"],
-     "includes": ["*.sdk"],
-     "incremental": false
-   }
-   ```
+## Host compatibility
 
-dprint exercises formatting. Test analysis through a Biome build with
-language plugin support. The SDK repository's host test expects the
-specific `.sdk` fixture and rules. Give your plugin its own host assertions.
+Build SDK plugins for `wasm32-unknown-unknown`. Switching to `wasm32-wasip1`
+can produce a valid Wasm file without the SDK's plugin exports. Check for
+`dprint_plugin_version_4` and `biome_plugin_version_1` in the final module.
+
+The Biome fork's newer loader can also run legacy schema 3 formatters
+(formatting only) and accepts selected `wasi_snapshot_preview1` imports.
+These provide no access to host files, environment variables or networking.
+A Wasm start section is allowed, but a command exporting `_start` without
+`_initialize` is rejected. Older builds may reject these modules.
+
+The fork's 16 MiB default input limit applies to source text. Runtime
+memory and time limits still apply even when the loader accepts larger
+modules. If embedded formatting returns `Ok(None)`, preserve the embedded
+text and continue formatting the surrounding document.
+
+## Match files and options across hosts
+
+List every supported extension without its dot in `FileMatchingInfo`.
+For example, the Apex plugin registers `cls`, `trigger`, `apex`, `soql` and
+`sosl`. It uses `LintInfo::with_languages` to assign `soql` and `sosl` to
+separate languages. The other three inherit the primary language ID, `apex`.
+Use the same path-based parser selection for formatting, lint and debug trees.
+
+Put both configs beside the module. These examples use the Apex plugin's
+`config_key` and option. Substitute your own. For Biome, replace `<sha256>`
+with the 64 hex digits from `shasum -a 256 plugin.wasm` after each rebuild.
+
+**`dprint.json`**
+
+```json
+{"plugins": ["./plugin.wasm"], "apex": {"indentWidth": 2}, "incremental": false}
+```
+
+**`biome.json`** for a build with language plugin support
+
+```json
+{"plugins": [{"path": "./plugin.wasm", "checksum": "<sha256>", "options": {"indentWidth": 2}}]}
+```
+
+Try one fixture per extension. Run `biome format --write` then `dprint check`
+on those files. Restore the originals, run `dprint fmt` then `biome format`,
+and check that neither second pass requests changes. Use `biome lint` to
+verify a known warning. Test that schema defaults match the resolved defaults.
 
 ## Decide what each request can change
 
@@ -57,8 +83,9 @@ specific `.sdk` fixture and rules. Give your plugin its own host assertions.
 | Fix | Respect the requested mode. The default is safe. Suppression mode inserts comments only in languages that support them. | Set `maxDiagnostics` to zero. Apply all eligible fixes, then check the remaining parse status. |
 | Configuration | Use dprint diagnostics for dprint options. If exporting `config_issues`, return the structured path to each bad key. | Try an unknown key, then a valid configuration on the same instance. |
 
-The SDK dispatches syntax-only calls to `syntax_diagnostics`, which receives
-the input alone. Its default calls `lint` with a fresh syntax-only request.
+Plain syntax checks use `syntax_diagnostics`, which defaults to calling `lint`.
+Syntax checks with ranges, limits or other options go directly to `lint` so
+the handler receives the full request.
 The example opts out of ranged fixes and suppression edits. It still returns
 analysis for unchanged text. It does not implement editor actions.
 
@@ -72,9 +99,6 @@ against the returned text. Test that fixing it again produces `None`.
 
 ## Keep expensive work proportional to the request
 
-The [4GL plugin](https://github.com/metalshark/dprint-plugin-4gl) provides
-a larger example. Its optimisations suggest three useful checks.
-
 - **Work skipped.** Exercise a narrow range on a file with many warnings.
   Check `actions` and the diagnostic budget before computing edits. Keep
   the reporting budget separate from fix eligibility.
@@ -87,12 +111,10 @@ a larger example. Its optimisations suggest three useful checks.
   makes no progress and cap the number of passes. Return a useful error
   for invalid input. A Wasm panic can terminate the host operation.
 
-For a performance change, run identical release fixtures before and after
-at increasing sizes. Include dense diagnostics, excluded ranges and
-suppression actions. Compare text, diagnostic order, byte ranges and edits
-before comparing timings. Record the Wasm size and imports. The 4GL
-[benchmark](https://github.com/metalshark/dprint-plugin-4gl/blob/main/crates/dprint-plugin-4gl/tests/performance.rs)
-shows how to measure scaling without a timing threshold in CI.
+The [4GL benchmark](https://github.com/metalshark/dprint-plugin-4gl/blob/main/crates/dprint-plugin-4gl/tests/performance.rs)
+uses increasing fixture sizes. Compare release builds on identical inputs.
+Check text, diagnostic order, ranges and edits before comparing timings.
+Record Wasm size and imports.
 
 ## Give an AI agent a concrete task
 

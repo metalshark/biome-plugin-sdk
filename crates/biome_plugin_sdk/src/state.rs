@@ -10,7 +10,7 @@ use std::borrow::Cow;
 use std::cell::{OnceCell, Ref, RefCell};
 use std::path::PathBuf;
 
-use biome_plugin_types::{AnalysisCategory, LintInfoRequest, LintRequest};
+use biome_plugin_types::{Analysis, AnalysisCategory, LintInfoRequest, LintRequest};
 use dprint_core::configuration::ConfigKeyMap;
 use dprint_core::plugins::wasm::JsonResponse;
 use dprint_core::plugins::{
@@ -33,6 +33,12 @@ pub enum DebugKind {
 /// The state behind the exports that [`generate_plugin_code!`] emits.
 ///
 /// [`generate_plugin_code!`]: crate::generate_plugin_code
+///
+/// Native callers cannot share this state between threads.
+/// ```compile_fail,E0277
+/// fn requires_sync<T: Sync>() {}
+/// requires_sync::<biome_plugin_sdk::state::PluginState<(), ()>>();
+/// ```
 pub struct PluginState<Plugin, Config: Clone + serde::Serialize> {
     create_plugin: fn() -> Plugin,
     plugin: OnceCell<RefCell<Plugin>>,
@@ -52,7 +58,12 @@ pub struct PluginState<Plugin, Config: Clone + serde::Serialize> {
     debug_text: RefCell<Option<Vec<u8>>>,
 }
 
-// SAFETY: a WebAssembly plugin runs on one thread.
+// SAFETY: Only single-threaded Wasm guests use a shared static for the exports.
+#[cfg(all(
+    target_arch = "wasm32",
+    target_os = "unknown",
+    not(target_feature = "atomics")
+))]
 unsafe impl<Plugin, Config: Clone + serde::Serialize> Sync for PluginState<Plugin, Config> {}
 
 impl<Plugin, Config: Clone + serde::Serialize> PluginState<Plugin, Config> {
@@ -89,8 +100,10 @@ impl<Plugin: SyncPluginHandler<Config>, Config: Clone + serde::Serialize>
     }
 
     pub fn set_file_path(&self) {
-        // convert windows back slashes to forward slashes so it works with PathBuf
-        let text = self.take_shared_bytes_string().replace('\\', "/");
+        let mut text = self.take_shared_bytes_string();
+        if text.contains('\\') {
+            text = text.replace('\\', "/");
+        }
         *self.file_path.borrow_mut() = Some(PathBuf::from(text));
     }
 
@@ -377,19 +390,32 @@ where
 
     pub fn set_lint_request(&self) {
         let bytes = self.take_shared_bytes();
-        let request = match LintRequest::peek_version(&bytes) {
+        let parsed = serde_json::from_slice::<LintRequest>(&bytes);
+        let version = match &parsed {
+            Ok(request) => request.version,
+            // A newer protocol may contain fields we cannot decode.
+            Err(_) => LintRequest::peek_version(&bytes),
+        };
+        let request = match version {
             Some(version) if version != LINT_VERSION => Err(format!(
                 "the host sent a version {version} request; this plugin speaks version {LINT_VERSION}"
             )),
-            _ => serde_json::from_slice(&bytes)
-                .map_err(|error| format!("the host sent a malformed request: {error}")),
+            _ => parsed.map_err(|error| format!("the host sent a malformed request: {error}")),
         };
         *self.lint_request.borrow_mut() = Some(request);
     }
 
     pub fn lint(&self, config_id: u32) -> u32 {
         self.analyze(config_id, |plugin, request, input| {
-            let syntax_only = request.categories == [AnalysisCategory::Syntax];
+            // The shortcut takes no request, so only use it for a plain syntax check.
+            let syntax_only = request.categories == [AnalysisCategory::Syntax]
+                && request.ranges.is_empty()
+                && request.max_diagnostics.is_none()
+                && request.only.is_empty()
+                && request.skip.is_empty()
+                && !request.actions
+                && request.suppression_reason.is_none()
+                && request.fix_mode.is_none();
             let analysis = if syntax_only {
                 plugin.syntax_diagnostics(input)?
             } else {
@@ -398,7 +424,8 @@ where
             if analysis.diagnostics.is_empty() && !analysis.has_errors {
                 return Ok(0);
             }
-            Ok(self.store(&self.lint_diagnostics, serde_json::to_vec(&analysis)))
+            self.store_analysis(&analysis)?;
+            Ok(1)
         })
     }
 
@@ -409,17 +436,12 @@ where
     pub fn fix_all(&self, config_id: u32) -> u32 {
         self.analyze(config_id, |plugin, request, input| {
             let outcome = plugin.fix_all(request, input)?;
-            if self.store(
-                &self.lint_diagnostics,
-                serde_json::to_vec(&outcome.analysis),
-            ) == 2
-            {
-                return Ok(2);
-            }
-            Ok(match outcome.text {
-                Some(text) => self.store(&self.fixed_text, Ok(text.into_bytes())),
-                None => 0,
-            })
+            self.store_analysis(&outcome.analysis)?;
+            let Some(text) = outcome.text else {
+                return Ok(0);
+            };
+            *self.fixed_text.borrow_mut() = Some(text.into_bytes());
+            Ok(1)
         })
     }
 
@@ -433,7 +455,8 @@ where
                 DebugKind::Tree => plugin.debug_tree(input)?,
                 DebugKind::FormatterIr => plugin.debug_formatter_ir(input)?,
             };
-            Ok(self.store(&self.debug_text, Ok(text.into_bytes())))
+            *self.debug_text.borrow_mut() = Some(text.into_bytes());
+            Ok(1)
         })
     }
 
@@ -498,15 +521,11 @@ where
         result.unwrap_or_else(|message| self.fail(message))
     }
 
-    /// Stores a serialized result and returns status code 1.
-    fn store(&self, slot: &RefCell<Option<Vec<u8>>>, bytes: serde_json::Result<Vec<u8>>) -> u32 {
-        match bytes {
-            Ok(bytes) => {
-                *slot.borrow_mut() = Some(bytes);
-                1
-            }
-            Err(error) => self.fail(format!("the plugin's result can't be serialized: {error}")),
-        }
+    fn store_analysis(&self, analysis: &Analysis) -> Result<(), String> {
+        let bytes = serde_json::to_vec(analysis)
+            .map_err(|error| format!("the plugin's result can't be serialized: {error}"))?;
+        *self.lint_diagnostics.borrow_mut() = Some(bytes);
+        Ok(())
     }
 }
 

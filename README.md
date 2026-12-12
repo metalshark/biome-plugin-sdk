@@ -1,9 +1,9 @@
 # Biome plugin SDK
 
-Build one WebAssembly plugin that formats files in dprint and adds linting
-to a Biome build with language plugin support. The SDK exports the dprint
-schema 4 interface and version 1 of the Biome lint extension. The extension
-adds no imports, so dprint can ignore the extra exports.
+Build one WebAssembly core module for dprint and a Biome build with language
+plugin support. The SDK targets `wasm32-unknown-unknown` and exports dprint
+schema 4 plus Biome lint v1. The lint extension adds no imports.
+See [host compatibility](docs/plugin-authoring.md#host-compatibility) for WASI and legacy formatters.
 
 ## Try the example
 
@@ -52,35 +52,27 @@ bash scripts/check-guest.sh
 
 ## Writing a plugin
 
-The [example guest](tests/guest/src/lib.rs) formats `.sdk` files, reports
-`thing` and fixes it to `item`. Its [manifest](tests/guest/Cargo.toml) shows
-the dependencies and release settings. Adjust the relative paths if you
-copy it into a new project.
-
-1. Implement dprint's `SyncPluginHandler` for formatting and configuration.
-   The resolved configuration must serialize to a JSON object.
-2. Implement [`LintHandler`](crates/biome_plugin_sdk/src/lib.rs) on the same type. Supply `lint_info`
-   and `lint`, then implement any optional capabilities you want to advertise.
-3. Replace dprint's export macro with the SDK macro. For example, a plugin
-   that also implements `fix_all` would use the following invocation.
+Implement dprint's `SyncPluginHandler` and the SDK's
+[`LintHandler`](crates/biome_plugin_sdk/src/lib.rs) on one type. Use the
+SDK's export macro once. Biome discovers optional capabilities by export
+name, so list only those you implement.
 
 ```rust
 biome_plugin_sdk::generate_plugin_code!(MyPlugin, MyPlugin::default(), Configuration; fix_all);
 ```
 
-Omit the semicolon and capability list for basic linting. The optional
-capabilities are `fix_all`, `debug_tree`, `debug_formatter_ir` and
-`config_issues`. Biome detects them by export name.
+For basic linting, omit `; fix_all`. Other capabilities are `debug_tree`,
+`debug_formatter_ir` and `config_issues`. See the [authoring guide](docs/plugin-authoring.md)
+for setup, multiple languages and testing the same module in both hosts.
 
 The SDK supports `dprint-core` 0.78.0 through 0.80.6. Enable the SDK's
 `formatting` feature when using `dprint-core`'s default features or enabling
 its `formatting` feature explicitly. This keeps the fields of
 `SyncFormatRequest` consistent. The example guest disables both.
 
-For smaller release builds, set `strip = "symbols"` in the plugin workspace's
-`[profile.release]`, as the example guest does. This removes function names
-from Wasm stack traces. Omit it when debugging. Cargo uses the consuming
-workspace's profiles, so the SDK cannot set this for other plugins.
+The [guest manifest](tests/guest/Cargo.toml) uses `strip = "symbols"` to
+reduce Wasm size. Omit it to keep function names in stack traces. Set release
+options in the plugin workspace.
 
 ## Test the same Wasm in both hosts
 
@@ -103,7 +95,7 @@ diagnostics. The script uses disposable dprint fixtures.
 | Symptom | What to check |
 | --- | --- |
 | Missing `arena_pool` or an unexpected field | Run `cargo tree -e features -i dprint-core` in the plugin. Match the SDK's `formatting` feature to the resolved dprint features. |
-| Native tests pass but the host sees no plugin | Build a `cdylib` for `wasm32-unknown-unknown`. Native builds emit no plugin exports. |
+| Native tests pass but the host sees no plugin | Build a `cdylib` for `wasm32-unknown-unknown`. The SDK emits no plugin exports for native or WASI targets. |
 | Formatting works but a fix is unavailable | Check the host supports the lint extension, the macro lists `fix_all`, the handler implements it and the rule declares its fix kind. |
 | A host test passes instantly | Check the selected test count and module path. The fork can skip absent guests. Use `--biome` to build and check the fixture first. |
 

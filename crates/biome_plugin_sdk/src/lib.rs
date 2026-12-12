@@ -81,7 +81,7 @@ pub struct FixOutcome {
 
 /// The analysis side of a language plugin.
 ///
-/// Only `lint_info` and `lint` are required. Syntax-only requests use
+/// Only `lint_info` and `lint` are required. Plain syntax checks use
 /// [`Self::syntax_diagnostics`] through the lint export. The host discovers
 /// optional capabilities from the exports listed in [`generate_plugin_code!`].
 /// Implement each advertised method and test it in a Wasm host.
@@ -109,9 +109,9 @@ pub trait LintHandler<Config> {
         Err(unsupported("fix_all"))
     }
 
-    /// Returns the syntax errors of a file. The host asks for them through
-    /// `lint` with only the `syntax` category, which comes here instead of
-    /// [`Self::lint`].
+    /// Returns syntax errors for a whole-file syntax check with default options.
+    /// Syntax requests with ranges, limits or other options go directly to
+    /// [`Self::lint`] with the original request.
     ///
     /// The default runs [`Self::lint`] with only the `syntax` category.
     fn syntax_diagnostics(&mut self, input: AnalysisInput<'_, Config>) -> Result<Analysis, String> {
@@ -167,9 +167,9 @@ fn unsupported(export: &str) -> String {
 /// The optional list names the capabilities whose exports are emitted:
 /// `fix_all`, `debug_tree`, `debug_formatter_ir` and `config_issues`.
 ///
-/// The exports exist only on `wasm32-unknown-unknown`, the target dprint
-/// loads; on other targets the macro expands to nothing, so a plugin's native
-/// tests build.
+/// Build the plugin as a `cdylib` for `wasm32-unknown-unknown`. The macro
+/// emits no exports on native or WASI targets, even when the host accepts
+/// WASI imports from other formatters.
 #[macro_export]
 macro_rules! generate_plugin_code {
     ($handler:ident, $create:expr) => {

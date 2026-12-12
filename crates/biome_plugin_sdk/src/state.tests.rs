@@ -16,6 +16,7 @@ struct Config;
 #[derive(Default)]
 struct Handler {
     resolutions: usize,
+    last_request: Option<LintRequest>,
 }
 
 impl SyncPluginHandler<Config> for Handler {
@@ -84,9 +85,10 @@ impl LintHandler<Config> for Handler {
 
     fn lint(
         &mut self,
-        _request: &LintRequest,
+        request: &LintRequest,
         input: AnalysisInput<'_, Config>,
     ) -> Result<Analysis, String> {
+        self.last_request = Some(request.clone());
         match input.text {
             "" => Ok(Analysis::new()),
             "fail" => Err("lint failed".to_string()),
@@ -211,11 +213,53 @@ fn a_syntax_only_request_goes_to_syntax_diagnostics() {
 }
 
 #[test]
+fn syntax_options_reach_lint_unchanged() {
+    for option in [
+        r#""ranges":[{"start":3,"end":4}]"#,
+        r#""maxDiagnostics":0"#,
+        r#""skip":["group/rule"]"#,
+        r#""only":["group"]"#,
+        r#""actions":true"#,
+        r#""suppressionReason":"test""#,
+        r#""fixMode":"safe""#,
+    ] {
+        let state = state();
+        let json = format!(r#"{{"categories":["syntax"],{option}}}"#);
+        prepare(&state, &json, "é !".as_bytes());
+        assert_eq!(state.lint(1), 1, "{json}");
+        assert_eq!(
+            state.plugin().borrow().last_request,
+            Some(serde_json::from_str(&json).unwrap())
+        );
+    }
+}
+
+#[test]
+fn normalized_paths_reuse_the_utf8_buffer() {
+    let state = state();
+    let path = "dir/é.test";
+    put(&state, path.as_bytes());
+    #[cfg(unix)]
+    let ptr = state.shared_bytes.borrow().as_ptr();
+    state.set_file_path();
+    let stored = state.file_path.borrow();
+    let actual = stored.as_ref().unwrap().to_str().unwrap();
+    assert_eq!(actual, path);
+    #[cfg(unix)]
+    assert_eq!(actual.as_ptr(), ptr);
+}
+
+#[test]
 fn errors_become_status_two_with_the_message() {
-    let cases: [(&str, &[u8], &str); 4] = [
+    let cases: [(&str, &[u8], &str); 5] = [
         (REQUEST, b"fail", "lint failed"),
         ("{", b"abc", "malformed request"),
         (r#"{"version":2}"#, b"abc", "version 2 request"),
+        (
+            r#"{"version":2,"fixMode":"future"}"#,
+            b"abc",
+            "version 2 request",
+        ),
         (REQUEST, b"\xff", "not valid UTF-8"),
     ];
     for (request, text, expected) in cases {
@@ -241,16 +285,32 @@ fn an_action_without_a_request_is_an_error() {
 #[test]
 fn fix_all_reports_the_fixed_text_and_its_diagnostics() {
     let state = state();
-    prepare(&state, REQUEST, b"axa");
+    prepare(&state, REQUEST, "éxa".as_bytes());
     assert_eq!(state.fix_all(1), 1);
     let len = state.get_fixed_text();
-    assert_eq!(read(&state, len), "aya");
+    let fixed = read(&state, len);
+    assert_eq!(fixed, "éya");
     assert_ne!(state.get_lint_diagnostics(), 0);
 
-    prepare(&state, REQUEST, b"abc");
+    prepare(&state, REQUEST, fixed.as_bytes());
     assert_eq!(state.fix_all(1), 0);
     assert_eq!(state.get_fixed_text(), 0);
     assert_ne!(state.get_lint_diagnostics(), 0);
+}
+
+#[test]
+fn failed_fix_discards_unread_results_and_recovery_clears_the_error() {
+    let state = state();
+    prepare(&state, REQUEST, b"x");
+    assert_eq!(state.fix_all(1), 1);
+    prepare(&state, REQUEST, b"fail");
+    assert_eq!(state.fix_all(1), 2);
+    assert_eq!(state.get_fixed_text(), 0);
+    assert_eq!(state.get_lint_diagnostics(), 0);
+    assert!(state.error_text.borrow().is_some());
+    prepare(&state, "{}", b"x");
+    assert_eq!(state.fix_all(1), 1);
+    assert!(state.error_text.borrow().is_none());
 }
 
 #[test]
