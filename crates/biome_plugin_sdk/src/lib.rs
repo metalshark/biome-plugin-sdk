@@ -8,10 +8,21 @@
 //! still runs unchanged in dprint, plus the lint extension that Biome reads.
 //!
 //! A plugin implements dprint-core's `SyncPluginHandler` for formatting and
-//! [`LintHandler`] for analysis:
+//! [`LintHandler`] for analysis. Use [`types`] for the protocol on both
+//! sides of a call. For example, a native test can select a rule and check
+//! a diagnostic's UTF-8 byte range before trying the Wasm module.
 //!
-//! ```ignore
-//! biome_plugin_sdk::generate_plugin_code!(MyPlugin, MyPlugin::default(), Configuration; fix_all);
+//! ```
+//! use biome_plugin_sdk::{LINT_VERSION, types::{ByteRange, LintRequest}};
+//!
+//! let request = LintRequest::new(LINT_VERSION)
+//!     .with_only(vec!["style/noThing".into()])
+//!     .with_max_diagnostics(1);
+//! assert_eq!(request.only, ["style/noThing"]);
+//!
+//! let text = "é thing";
+//! let range = ByteRange::new(3, 8).unwrap();
+//! assert_eq!(text.get(range.start() as usize..range.end() as usize), Some("thing"));
 //! ```
 //!
 //! The SDK's `formatting` feature must match the `formatting` feature of the
@@ -70,10 +81,10 @@ pub struct FixOutcome {
 
 /// The analysis side of a language plugin.
 ///
-/// Only `lint_info` and `lint` are required. The other methods back optional
-/// exports, which [`generate_plugin_code!`] emits only for the capabilities
-/// listed in its invocation; the host reads a plugin's capabilities from its
-/// export names.
+/// Only `lint_info` and `lint` are required. Syntax-only requests use
+/// [`Self::syntax_diagnostics`] through the lint export. The host discovers
+/// optional capabilities from the exports listed in [`generate_plugin_code!`].
+/// Implement each advertised method and test it in a Wasm host.
 pub trait LintHandler<Config> {
     /// Describes the language and its rules (`get_lint_info`).
     fn lint_info(&mut self, request: &LintInfoRequest) -> LintInfo;
@@ -87,7 +98,8 @@ pub trait LintHandler<Config> {
     ) -> Result<Analysis, String>;
 
     /// Applies the fixes selected by the request's fix mode (`fix_all`).
-    /// Needs the `fix_all` capability.
+    /// Needs the `fix_all` capability. A diagnostic limit caps reporting only.
+    /// Apply all eligible fixes and compute remaining ranges in the resulting text.
     fn fix_all(
         &mut self,
         request: &LintRequest,
@@ -141,7 +153,7 @@ fn unsupported(export: &str) -> String {
 
 /// Emits the exports of a language plugin.
 ///
-/// ```ignore
+/// ```text
 /// generate_plugin_code!(Handler, create_expr);
 /// generate_plugin_code!(Handler, create_expr, ConfigType);
 /// generate_plugin_code!(Handler, create_expr, ConfigType; fix_all, debug_tree);
@@ -261,5 +273,11 @@ macro_rules! __plugin_capability {
         $crate::generate_plugin_code!(@forward $state;
             get_config_issues(config_id: u32) -> usize;
         );
+    };
+    ($unknown:ident, $state:ident) => {
+        compile_error!(concat!(
+            "Unknown Biome plugin capability `", stringify!($unknown),
+            "`. Choose fix_all, debug_tree, debug_formatter_ir or config_issues."
+        ));
     };
 }

@@ -1,13 +1,14 @@
 //! A language plugin for `.sdk` files, built with `biome_plugin_sdk`.
 //!
 //! Formatting appends a final newline. The rule `style/noThing` reports every
-//! `thing`, `fix_all` replaces each with `item`, and a line starting with `!`
+//! `thing`. In this toy language `item` means the same thing, so replacing it
+//! is safe. Fixes are whole-file only. A line starting with `!`
 //! is a syntax error. Every option is unknown, so each is a configuration
 //! issue.
 
 use biome_plugin_sdk::types::{
-    Analysis, AnalysisCategory, ByteRange, ConfigIssue, Diagnostic, LintInfo, LintInfoRequest,
-    LintRequest, RuleInfo, Severity, Span,
+    Analysis, AnalysisCategory, ByteRange, ConfigIssue, Diagnostic, FixKind, FixMode, LintInfo,
+    LintInfoRequest, LintRequest, RuleInfo, Severity, Span,
 };
 use biome_plugin_sdk::{AnalysisInput, FixOutcome, LintHandler};
 use dprint_core::configuration::{ConfigKeyMap, GlobalConfiguration};
@@ -69,6 +70,12 @@ impl SyncPluginHandler<Configuration> for SdkGuest {
         request: SyncFormatRequest<Configuration>,
         _format_with_host: impl FnMut(SyncHostFormatRequest) -> FormatResult,
     ) -> FormatResult {
+        if request.range.is_some() {
+            return Ok(None);
+        }
+        if request.token.is_cancelled() {
+            return Err(FormatError::new("formatting cancelled"));
+        }
         let text = String::from_utf8(request.file_bytes)?;
         if text.lines().any(|line| line.starts_with('!')) {
             return Err(FormatError::new("a line starts with `!`"));
@@ -79,13 +86,16 @@ impl SyncPluginHandler<Configuration> for SdkGuest {
 
 impl LintHandler<Configuration> for SdkGuest {
     fn lint_info(&mut self, _request: &LintInfoRequest) -> LintInfo {
-        LintInfo::new("sdk", "SDK guest").with_rules(vec![RuleInfo::new(
-            "style",
-            "noThing",
-            Severity::Warning,
-            "0.0.0",
-            "Disallows `thing`.",
-        )])
+        LintInfo::new("sdk", "SDK guest").with_rules(vec![
+            RuleInfo::new(
+                "style",
+                "noThing",
+                Severity::Warning,
+                "0.0.0",
+                "Disallows `thing`.",
+            )
+            .with_fix(FixKind::Safe),
+        ])
     }
 
     fn lint(
@@ -93,33 +103,33 @@ impl LintHandler<Configuration> for SdkGuest {
         request: &LintRequest,
         input: AnalysisInput<'_, Configuration>,
     ) -> Result<Analysis, String> {
-        let wants =
-            |category| request.categories.is_empty() || request.categories.contains(&category);
+        if input.token.is_cancelled() {
+            return Err("lint cancelled".into());
+        }
+        let limit = request.max_diagnostics.map_or(usize::MAX, |n| n as usize);
         let mut diagnostics = Vec::new();
-        if wants(AnalysisCategory::Syntax) {
-            diagnostics.extend(syntax(input.text));
+        // Filtering diagnostics must preserve the parse status.
+        let mut errors = syntax(input.text).peekable();
+        let has_errors = errors.peek().is_some();
+        if wants(request, AnalysisCategory::Syntax) {
+            diagnostics.extend(errors.filter(|d| in_scope(request, d.range)).take(limit));
         }
-        if wants(AnalysisCategory::Lint) {
-            diagnostics.extend(input.text.match_indices("thing").map(|(start, _)| {
-                Diagnostic::new(Severity::Warning, vec![Span::plain("Use `item`.")])
-                    .with_category("lint/style/noThing")
-                    .with_range(ByteRange::new(start as u32, (start + 5) as u32).unwrap())
-            }));
+        if rule_selected(request) {
+            let matches = input
+                .text
+                .match_indices("thing")
+                .filter_map(|(start, word)| {
+                    let range = ByteRange::new(start as u32, (start + word.len()) as u32)?;
+                    in_scope(request, Some(range)).then_some(range)
+                });
+            for range in matches.take(limit - diagnostics.len()) {
+                diagnostics.push(
+                    Diagnostic::new(Severity::Warning, vec![Span::plain("Use `item`.")])
+                        .with_category("lint/style/noThing")
+                        .with_range(range),
+                );
+            }
         }
-        let has_errors = diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.severity == Severity::Error);
-        Ok(Analysis::new()
-            .with_diagnostics(diagnostics)
-            .with_has_errors(has_errors))
-    }
-
-    fn syntax_diagnostics(
-        &mut self,
-        input: AnalysisInput<'_, Configuration>,
-    ) -> Result<Analysis, String> {
-        let diagnostics: Vec<_> = syntax(input.text).collect();
-        let has_errors = !diagnostics.is_empty();
         Ok(Analysis::new()
             .with_diagnostics(diagnostics)
             .with_has_errors(has_errors))
@@ -130,7 +140,15 @@ impl LintHandler<Configuration> for SdkGuest {
         request: &LintRequest,
         input: AnalysisInput<'_, Configuration>,
     ) -> Result<FixOutcome, String> {
-        if !input.text.contains("thing") {
+        if input.token.is_cancelled() {
+            return Err("fixes cancelled".into());
+        }
+        // This example cannot map selected ranges through length-changing edits.
+        if !rule_selected(request)
+            || !request.ranges.is_empty()
+            || request.fix_mode == Some(FixMode::Suppressions)
+            || !input.text.contains("thing")
+        {
             return Ok(FixOutcome {
                 text: None,
                 analysis: self.lint(request, input)?,
@@ -171,6 +189,27 @@ impl LintHandler<Configuration> for SdkGuest {
             .map(|key| ConfigIssue::new(vec![key.clone()], Severity::Warning, "Unknown option."))
             .collect()
     }
+}
+
+fn wants(request: &LintRequest, category: AnalysisCategory) -> bool {
+    request.categories.is_empty() || request.categories.contains(&category)
+}
+
+fn rule_selected(request: &LintRequest) -> bool {
+    let selects = |name: &String| matches!(name.as_str(), "style" | "style/noThing");
+    wants(request, AnalysisCategory::Lint)
+        && (request.only.is_empty() || request.only.iter().any(selects))
+        && !request.skip.iter().any(selects)
+}
+
+fn in_scope(request: &LintRequest, range: Option<ByteRange>) -> bool {
+    request.ranges.is_empty()
+        || range.is_none_or(|span| {
+            request
+                .ranges
+                .iter()
+                .any(|r| r.start() < span.end() && span.start() < r.end())
+        })
 }
 
 fn syntax(text: &str) -> impl Iterator<Item = Diagnostic> + '_ {
