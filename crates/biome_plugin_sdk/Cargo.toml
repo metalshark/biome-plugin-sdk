@@ -1,0 +1,24 @@
+[package]
+name                 = "biome_plugin_sdk"
+description          = "Build WebAssembly plugins for dprint schema 4 and the Biome lint extension"
+version.workspace    = true
+authors.workspace    = true
+edition.workspace    = true
+repository.workspace = true
+license.workspace    = true
+readme.workspace     = true
+publish.workspace    = true
+
+[features]
+# Must match the `formatting` feature of the plugin's own `dprint-core`
+# dependency, because it adds a field to `SyncFormatRequest`.
+formatting = ["dprint-core/formatting"]
+
+[dependencies]
+biome_plugin_types = { workspace = true }
+# dprint's plugin protocol, schema 4. `state.rs` copies dprint-core's Wasm
+# state, so the range covers only the releases checked to have the same plugin
+# API and export behaviour; a plugin's own pin decides the version.
+dprint-core = { version = ">=0.78.0, <=0.80.6", default-features = false, features = ["wasm"] }
+serde       = { workspace = true }
+serde_json  = { workspace = true }

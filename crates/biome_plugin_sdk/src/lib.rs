@@ -27,6 +27,9 @@
 
 use std::path::Path;
 
+/// Shared request, response and diagnostic types for the Biome lint extension.
+pub use biome_plugin_types as types;
+
 use biome_plugin_types::{
     Analysis, AnalysisCategory, ConfigIssue, LintInfo, LintInfoRequest, LintRequest,
 };

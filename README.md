@@ -5,21 +5,22 @@ to a Biome build with language plugin support. The SDK exports the dprint
 schema 4 interface and version 1 of the Biome lint extension. The extension
 adds no imports, so dprint can ignore the extra exports.
 
-Language plugin support currently requires the [Biome fork](https://github.com/metalshark/biome).
-The SDK lives outside the Biome workspace and still uses the fork's
-`biome_plugin_types` crate for the shared protocol.
+## Workspace
+
+- [biome_plugin_types](crates/biome_plugin_types) defines the JSON protocol.
+  Hosts can depend on it alone without pulling in dprint or the guest SDK.
+  Enable its optional `schema` feature to derive JSON Schema definitions.
+- [biome_plugin_sdk](crates/biome_plugin_sdk) implements the guest interface
+  and re-exports the protocol as `biome_plugin_sdk::types`. Plugin authors
+  can use `biome_plugin_sdk::types::LintRequest` without a separate types dependency.
+
+Both crates live in this repository. For a Git dependency, use
+`https://github.com/metalshark/biome-plugin-sdk` and pin the same Git revision
+in the host and guest when updating the protocol.
 
 ## Getting started
 
-Use a checkout of the fork containing the language plugin changes
-(`feat/language-plugins` locally). The Cargo path dependencies expect these
-sibling directories, including the name `biomejs`.
-
-```text
-biomejs/crates/biome_plugin_types/
-biome-plugin-sdk/
-```
-
+Building and testing the workspace requires only this checkout.
 With rustup installed, run these commands from the SDK root. The pinned
 toolchain includes the Wasm target.
 
@@ -27,7 +28,7 @@ toolchain includes the Wasm target.
 cargo test
 cargo test --all-features
 cargo clippy --all-targets --all-features -- -D warnings
-cargo fmt --check
+cargo fmt --all --check
 cargo fmt --manifest-path tests/guest/Cargo.toml --check
 ```
 
@@ -40,7 +41,7 @@ copy it into a new project.
 
 1. Implement dprint's `SyncPluginHandler` for formatting and configuration.
    The resolved configuration must serialize to a JSON object.
-2. Implement [`LintHandler`](src/lib.rs) on the same type. Supply `lint_info`
+2. Implement [`LintHandler`](crates/biome_plugin_sdk/src/lib.rs) on the same type. Supply `lint_info`
    and `lint`, then implement any optional capabilities you want to advertise.
 3. Replace dprint's export macro with the SDK macro. For example, a plugin
    that also implements `fix_all` would use the following invocation.
@@ -66,16 +67,21 @@ workspace's profiles, so the SDK cannot set this for other plugins.
 ## Testing the Wasm exports
 
 The export macro only generates code for `wasm32-unknown-unknown`. Build
-the guest separately, then run the fork's host test from the SDK root.
+the guest separately from the SDK root.
 
 ```sh
 RUSTFLAGS="-C link-arg=-zstack-size=1048576" \
   cargo build --release --target wasm32-unknown-unknown \
   --manifest-path tests/guest/Cargo.toml
+```
 
+Only the optional host integration test needs the [Biome fork](https://github.com/metalshark/biome).
+Set `BIOME_DIR` to a checkout with language plugin support.
+
+```sh
 guest_dir="$PWD/tests/guest/target/wasm32-unknown-unknown/release"
 test -s "$guest_dir/sdk_guest.wasm" && \
-  BIOME_PLUGIN_TEST_GUESTS="$guest_dir" cargo test --manifest-path ../biomejs/Cargo.toml \
+  BIOME_PLUGIN_TEST_GUESTS="$guest_dir" cargo test --manifest-path "$BIOME_DIR/Cargo.toml" \
   -p biome_plugin_host --test guests sdk_guest_runs_every_capability -- --exact
 ```
 
@@ -84,11 +90,9 @@ The file check matters because the host skips missing guests. If you set
 
 ## CI
 
-Formatting runs without the fork. To enable SDK tests, Clippy and the Wasm
-build, set the GitHub Actions repository variable `BIOME_REF` to a published
-branch or commit of `metalshark/biome` containing `biome_plugin_types`.
-CI tests both ends of the supported range and the guest's pinned version
-(0.80.0).
+CI checks formatting, runs tests and Clippy across the workspace with
+`dprint-core` 0.78.0, 0.80.0 and 0.80.6, and builds the Wasm guest using
+its pinned version (0.80.0).
 
 ## Licence
 
