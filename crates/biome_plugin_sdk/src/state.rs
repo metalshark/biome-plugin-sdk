@@ -7,7 +7,7 @@
 //! path, configurations and error text.
 
 use std::borrow::Cow;
-use std::cell::{OnceCell, Ref, RefCell};
+use std::cell::{Cell, OnceCell, Ref, RefCell};
 use std::path::PathBuf;
 
 use biome_plugin_types::{Analysis, AnalysisCategory, LintInfoRequest, LintRequest};
@@ -110,7 +110,7 @@ impl<Plugin: SyncPluginHandler<Config>, Config: Clone + serde::Serialize>
     pub fn format(&self, config_id: u32, range: FormatRange) -> u8 {
         self.clear_results();
         let config_id = FormatConfigId::from_raw(config_id);
-        let resolved = self.required_config(config_id);
+        let resolved;
         let override_config = self.override_config.borrow_mut().take();
         let config = match override_config {
             Some(override_config) => Cow::Owned(
@@ -120,7 +120,10 @@ impl<Plugin: SyncPluginHandler<Config>, Config: Clone + serde::Serialize>
                 )
                 .config,
             ),
-            None => Cow::Borrowed(&resolved.config),
+            None => {
+                resolved = self.required_config(config_id);
+                Cow::Borrowed(&resolved.config)
+            }
         };
         let file_path = self
             .file_path
@@ -374,6 +377,31 @@ impl<Plugin: SyncPluginHandler<Config>, Config: Clone + serde::Serialize>
     }
 }
 
+// The original syntax hook has no request argument. Scope its budget to this
+// synchronous call so the default implementation can stop building diagnostics.
+thread_local! {
+    pub(super) static SYNTAX_LIMIT: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+struct RestoreSyntaxLimit(Option<u32>);
+
+impl Drop for RestoreSyntaxLimit {
+    fn drop(&mut self) {
+        SYNTAX_LIMIT.set(self.0);
+    }
+}
+
+// Biome adds a reporting limit even to its plain syntax checks.
+fn is_whole_file_syntax(request: &LintRequest) -> bool {
+    request.categories == [AnalysisCategory::Syntax]
+        && request.ranges.is_empty()
+        && request.only.is_empty()
+        && request.skip.is_empty()
+        && !request.actions
+        && request.suppression_reason.is_none()
+        && request.fix_mode.is_none()
+}
+
 /// The lint extension.
 impl<Plugin, Config> PluginState<Plugin, Config>
 where
@@ -407,17 +435,13 @@ where
 
     pub fn lint(&self, config_id: u32) -> u32 {
         self.analyze(config_id, |plugin, request, input| {
-            // The shortcut takes no request, so only use it for a plain syntax check.
-            let syntax_only = request.categories == [AnalysisCategory::Syntax]
-                && request.ranges.is_empty()
-                && request.max_diagnostics.is_none()
-                && request.only.is_empty()
-                && request.skip.is_empty()
-                && !request.actions
-                && request.suppression_reason.is_none()
-                && request.fix_mode.is_none();
-            let analysis = if syntax_only {
-                plugin.syntax_diagnostics(input)?
+            let analysis = if is_whole_file_syntax(request) {
+                let _restore = RestoreSyntaxLimit(SYNTAX_LIMIT.replace(request.max_diagnostics));
+                let mut analysis = plugin.syntax_diagnostics(input)?;
+                if let Some(limit) = request.max_diagnostics {
+                    analysis.diagnostics.truncate(limit as usize);
+                }
+                analysis
             } else {
                 plugin.lint(request, input)?
             };
