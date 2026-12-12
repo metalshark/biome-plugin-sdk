@@ -5,11 +5,11 @@
 //! is a syntax error. Every option is unknown, so each is a configuration
 //! issue.
 
-use biome_plugin_sdk::{AnalysisInput, FixOutcome, LintHandler};
-use biome_plugin_types::{
+use biome_plugin_sdk::types::{
     Analysis, AnalysisCategory, ByteRange, ConfigIssue, Diagnostic, LintInfo, LintInfoRequest,
     LintRequest, RuleInfo, Severity, Span,
 };
+use biome_plugin_sdk::{AnalysisInput, FixOutcome, LintHandler};
 use dprint_core::configuration::{ConfigKeyMap, GlobalConfiguration};
 use dprint_core::plugins::{
     CheckConfigUpdatesMessage, ConfigChange, FileMatchingInfo, FormatError, FormatResult,

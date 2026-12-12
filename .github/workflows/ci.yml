@@ -10,30 +10,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: rustfmt --edition 2024 --check src/lib.rs tests/guest/src/lib.rs
+      - run: cargo fmt --all --check
+      - run: cargo fmt --manifest-path tests/guest/Cargo.toml --check
 
   sdk:
-    if: vars.BIOME_REF != ''
     runs-on: ubuntu-latest
     strategy:
       matrix:
         dprint: ["0.78.0", "0.80.0", "0.80.6"]
-    defaults:
-      run:
-        working-directory: biome-plugin-sdk
     steps:
       - uses: actions/checkout@v4
-        with:
-          path: biome-plugin-sdk
-      - uses: actions/checkout@v4
-        with:
-          repository: metalshark/biome
-          ref: ${{ vars.BIOME_REF }}
-          path: biomejs
       - run: cargo update -p dprint-core --precise ${{ matrix.dprint }}
-      - run: cargo test --locked
-      - run: cargo test --locked --all-features
-      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --locked --all-features
+      - run: cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
       - name: Build the test plugin
         if: matrix.dprint == '0.80.0'
         env:

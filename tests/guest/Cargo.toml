@@ -8,8 +8,7 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-biome_plugin_sdk   = { path = "../.." }
-biome_plugin_types = { path = "../../../biomejs/crates/biome_plugin_types" }
+biome_plugin_sdk   = { path = "../../crates/biome_plugin_sdk" }
 dprint-core        = { version = "=0.80.0", default-features = false, features = ["wasm"] }
 serde              = { version = "1", features = ["derive"] }
 
