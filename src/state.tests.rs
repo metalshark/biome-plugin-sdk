@@ -14,7 +14,9 @@ struct Config;
 /// path, fails on `fail` and reports nothing for empty text. Fixes by turning
 /// every `x` into `y`.
 #[derive(Default)]
-struct Handler;
+struct Handler {
+    resolutions: usize,
+}
 
 impl SyncPluginHandler<Config> for Handler {
     fn resolve_config(
@@ -22,6 +24,7 @@ impl SyncPluginHandler<Config> for Handler {
         _config: ConfigKeyMap,
         _global_config: &GlobalConfiguration,
     ) -> PluginResolveConfigurationResult<Config> {
+        self.resolutions += 1;
         PluginResolveConfigurationResult {
             file_matching: FileMatchingInfo {
                 file_extensions: vec!["test".to_string()],
@@ -275,4 +278,26 @@ fn an_unregistered_configuration_is_an_error() {
     let len = state.get_error_text();
     assert!(read(&state, len).contains("configuration 2 is not registered"));
     assert_eq!(state.get_config_issues(2), 0);
+}
+
+#[test]
+fn formatting_and_analysis_share_the_cached_config_until_replaced_or_released() {
+    let state = state();
+    put(&state, b"a.test");
+    state.set_file_path();
+    put(&state, b"abc");
+    assert_eq!(state.format(1, None), 1);
+    prepare(&state, REQUEST, b"abc");
+    assert_eq!(state.lint(1), 1);
+    assert_eq!(state.plugin().borrow().resolutions, 1);
+
+    put(&state, br#"{"plugin":{},"global":{}}"#);
+    state.register_config(1);
+    state.get_config_issues(1);
+    assert_eq!(state.plugin().borrow().resolutions, 2);
+
+    state.release_config(1);
+    prepare(&state, REQUEST, b"abc");
+    assert_eq!(state.lint(1), 2);
+    assert_eq!(state.get_config_issues(1), 0);
 }
