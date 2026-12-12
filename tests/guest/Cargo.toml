@@ -1,0 +1,31 @@
+# A language plugin built with `biome_plugin_sdk`, for tests of the SDK in a
+# real host. Build it with:
+#
+#     RUSTFLAGS="-C link-arg=-zstack-size=1048576" \
+#       cargo build --release --target wasm32-unknown-unknown \
+#       --manifest-path tests/guest/Cargo.toml
+#
+# and point `BIOME_PLUGIN_TEST_GUESTS` at a directory holding the module as
+# `sdk_guest.wasm` (see `../biomejs/crates/biome_plugin_host/tests/guests.rs`).
+[package]
+name    = "sdk_guest"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+biome_plugin_sdk   = { path = "../.." }
+biome_plugin_types = { path = "../../../biomejs/crates/biome_plugin_types" }
+dprint-core        = { version = "=0.80.0", default-features = false, features = ["wasm"] }
+serde              = { version = "1", features = ["derive"] }
+
+[profile.release]
+codegen-units = 1
+lto           = true
+opt-level     = "s"
+panic         = "abort"
+
+[workspace]

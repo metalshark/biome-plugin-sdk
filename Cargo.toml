@@ -1,0 +1,27 @@
+[package]
+name        = "biome_plugin_sdk"
+version     = "0.7.3"
+authors     = ["Biome Developers and Contributors"]
+edition     = "2024"
+description = "Writes the exports of a dprint schema 4 plugin with the Biome lint extension"
+homepage    = "https://biomejs.dev/"
+repository  = "https://github.com/biomejs/biome"
+license     = "MIT OR Apache-2.0"
+include     = ["LICENSE-dprint-core", "src/**/*"]
+publish     = false
+
+[features]
+# Must match the `formatting` feature of the plugin's own `dprint-core`
+# dependency, because it adds a field to `SyncFormatRequest`.
+formatting = ["dprint-core/formatting"]
+
+[dependencies]
+biome_plugin_types = { path = "../biomejs/crates/biome_plugin_types" }
+# dprint's plugin protocol, schema 4. `state.rs` copies dprint-core's Wasm
+# state, so the range covers only the releases checked to have the same plugin
+# API and export behaviour; a plugin's own pin decides the version.
+dprint-core = { version = ">=0.78.0, <=0.80.6", default-features = false, features = ["wasm"] }
+serde       = { version = "1.0.229", features = ["derive"] }
+serde_json  = "1.0.154"
+
+[workspace]

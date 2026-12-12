@@ -1,0 +1,278 @@
+use biome_plugin_types::{Analysis, Diagnostic, LintInfo, Severity, Span};
+use dprint_core::configuration::GlobalConfiguration;
+use dprint_core::plugins::{
+    ConfigChange, FileMatchingInfo, FormatError, PluginInfo, SyncHostFormatRequest,
+};
+
+use super::*;
+use crate::FixOutcome;
+
+#[derive(Clone, serde::Serialize)]
+struct Config;
+
+/// Formats by appending a newline and fails on `bad`. Lints by reporting the
+/// path, fails on `fail` and reports nothing for empty text. Fixes by turning
+/// every `x` into `y`.
+#[derive(Default)]
+struct Handler;
+
+impl SyncPluginHandler<Config> for Handler {
+    fn resolve_config(
+        &mut self,
+        _config: ConfigKeyMap,
+        _global_config: &GlobalConfiguration,
+    ) -> PluginResolveConfigurationResult<Config> {
+        PluginResolveConfigurationResult {
+            file_matching: FileMatchingInfo {
+                file_extensions: vec!["test".to_string()],
+                file_names: Vec::new(),
+                additive: false,
+            },
+            diagnostics: Vec::new(),
+            config: Config,
+        }
+    }
+
+    fn plugin_info(&mut self) -> PluginInfo {
+        PluginInfo {
+            name: "test".to_string(),
+            version: "1.0.0".to_string(),
+            config_key: "test".to_string(),
+            help_url: String::new(),
+            config_schema_url: String::new(),
+            update_url: None,
+            supports_range_formatting: false,
+            skip_stable_format: false,
+        }
+    }
+
+    fn license_text(&mut self) -> String {
+        "MIT".to_string()
+    }
+
+    fn check_config_updates(
+        &self,
+        _message: CheckConfigUpdatesMessage,
+    ) -> Result<Vec<ConfigChange>, FormatError> {
+        Ok(Vec::new())
+    }
+
+    fn format(
+        &mut self,
+        request: SyncFormatRequest<Config>,
+        _format_with_host: impl FnMut(SyncHostFormatRequest) -> FormatResult,
+    ) -> FormatResult {
+        let text = String::from_utf8(request.file_bytes).unwrap();
+        if text == "bad" {
+            return Err(FormatError::new("bad input"));
+        }
+        if text.ends_with('\n') {
+            Ok(None)
+        } else {
+            Ok(Some(format!("{text}\n").into_bytes()))
+        }
+    }
+}
+
+impl LintHandler<Config> for Handler {
+    fn lint_info(&mut self, request: &LintInfoRequest) -> LintInfo {
+        LintInfo::new("sample", format!("Sample {}", request.version))
+    }
+
+    fn lint(
+        &mut self,
+        _request: &LintRequest,
+        input: AnalysisInput<'_, Config>,
+    ) -> Result<Analysis, String> {
+        match input.text {
+            "" => Ok(Analysis::new()),
+            "fail" => Err("lint failed".to_string()),
+            _ => Ok(Analysis::new().with_diagnostics(vec![Diagnostic::new(
+                Severity::Warning,
+                vec![Span::plain(input.path.to_string_lossy())],
+            )])),
+        }
+    }
+
+    fn syntax_diagnostics(
+        &mut self,
+        _input: AnalysisInput<'_, Config>,
+    ) -> Result<Analysis, String> {
+        Ok(Analysis::new().with_diagnostics(vec![Diagnostic::new(
+            Severity::Error,
+            vec![Span::plain("syntax")],
+        )]))
+    }
+
+    fn fix_all(
+        &mut self,
+        request: &LintRequest,
+        input: AnalysisInput<'_, Config>,
+    ) -> Result<FixOutcome, String> {
+        let text = input
+            .text
+            .contains('x')
+            .then(|| input.text.replace('x', "y"));
+        let analysis = self.lint(request, input)?;
+        Ok(FixOutcome { text, analysis })
+    }
+}
+
+fn state() -> PluginState<Handler, Config> {
+    let state = PluginState::new(Handler::default);
+    put(&state, br#"{"plugin":{},"global":{}}"#);
+    state.register_config(1);
+    state
+}
+
+/// Writes `bytes` to the shared buffer, as the host does.
+fn put(state: &PluginState<Handler, Config>, bytes: &[u8]) {
+    let pointer = state.clear_shared_bytes(bytes.len());
+    // SAFETY: `clear_shared_bytes` allocated `bytes.len()` bytes at `pointer`.
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), pointer.cast_mut(), bytes.len()) };
+}
+
+/// Reads the `len` bytes a getter left in the shared buffer.
+fn read(state: &PluginState<Handler, Config>, len: usize) -> String {
+    String::from_utf8(state.shared_bytes.borrow()[..len].to_vec()).unwrap()
+}
+
+/// Sends the file path, the request and the text, as the host does before
+/// an analysis action.
+fn prepare(state: &PluginState<Handler, Config>, request: &str, text: &[u8]) {
+    put(state, b"dir\\a.test");
+    state.set_file_path();
+    put(state, request.as_bytes());
+    state.set_lint_request();
+    put(state, text);
+}
+
+const REQUEST: &str = r#"{"version":1}"#;
+
+#[test]
+fn format_follows_dprint() {
+    let state = state();
+    put(&state, b"a.test");
+    state.set_file_path();
+    put(&state, b"abc");
+    assert_eq!(state.format(1, None), 1);
+    let len = state.get_formatted_text();
+    assert_eq!(read(&state, len), "abc\n");
+
+    put(&state, b"a.test");
+    state.set_file_path();
+    put(&state, b"bad");
+    assert_eq!(state.format(1, None), 2);
+    let len = state.get_error_text();
+    assert_eq!(read(&state, len), "bad input");
+}
+
+#[test]
+fn lint_info_answers_the_requested_version() {
+    let state = state();
+    put(&state, br#"{"version":1}"#);
+    let len = state.get_lint_info();
+    let info: LintInfo = serde_json::from_str(&read(&state, len)).unwrap();
+    assert_eq!(info.language_id, "sample");
+    assert_eq!(info.display_name, "Sample 1");
+}
+
+#[test]
+fn lint_reports_diagnostics_with_the_path() {
+    let state = state();
+    prepare(&state, REQUEST, b"abc");
+    assert_eq!(state.lint(1), 1);
+    let len = state.get_lint_diagnostics();
+    let analysis: Analysis = serde_json::from_str(&read(&state, len)).unwrap();
+    assert_eq!(analysis.diagnostics.len(), 1);
+    assert_eq!(analysis.diagnostics[0].message, [Span::plain("dir/a.test")]);
+}
+
+#[test]
+fn lint_without_diagnostics_returns_zero_and_clears_earlier_results() {
+    let state = state();
+    prepare(&state, REQUEST, b"abc");
+    assert_eq!(state.lint(1), 1);
+    prepare(&state, REQUEST, b"");
+    assert_eq!(state.lint(1), 0);
+    assert_eq!(state.get_lint_diagnostics(), 0);
+}
+
+#[test]
+fn a_syntax_only_request_goes_to_syntax_diagnostics() {
+    let state = state();
+    prepare(&state, r#"{"version":1,"categories":["syntax"]}"#, b"abc");
+    assert_eq!(state.lint(1), 1);
+    let len = state.get_lint_diagnostics();
+    assert!(read(&state, len).contains("syntax"));
+}
+
+#[test]
+fn errors_become_status_two_with_the_message() {
+    let cases: [(&str, &[u8], &str); 4] = [
+        (REQUEST, b"fail", "lint failed"),
+        ("{", b"abc", "malformed request"),
+        (r#"{"version":2}"#, b"abc", "version 2 request"),
+        (REQUEST, b"\xff", "not valid UTF-8"),
+    ];
+    for (request, text, expected) in cases {
+        let state = state();
+        prepare(&state, request, text);
+        assert_eq!(state.lint(1), 2, "{expected}");
+        let len = state.get_error_text();
+        assert!(read(&state, len).contains(expected), "{expected}");
+    }
+}
+
+#[test]
+fn an_action_without_a_request_is_an_error() {
+    let state = state();
+    put(&state, b"a.test");
+    state.set_file_path();
+    put(&state, b"abc");
+    assert_eq!(state.lint(1), 2);
+    let len = state.get_error_text();
+    assert!(read(&state, len).contains("set_lint_request"));
+}
+
+#[test]
+fn fix_all_reports_the_fixed_text_and_its_diagnostics() {
+    let state = state();
+    prepare(&state, REQUEST, b"axa");
+    assert_eq!(state.fix_all(1), 1);
+    let len = state.get_fixed_text();
+    assert_eq!(read(&state, len), "aya");
+    assert_ne!(state.get_lint_diagnostics(), 0);
+
+    prepare(&state, REQUEST, b"abc");
+    assert_eq!(state.fix_all(1), 0);
+    assert_eq!(state.get_fixed_text(), 0);
+    assert_ne!(state.get_lint_diagnostics(), 0);
+}
+
+#[test]
+fn an_unimplemented_capability_is_an_error() {
+    let state = state();
+    prepare(&state, REQUEST, b"abc");
+    assert_eq!(state.debug(DebugKind::Tree, 1), 2);
+    let len = state.get_error_text();
+    assert!(read(&state, len).contains("debug_tree"));
+    assert_eq!(state.get_debug_text(), 0);
+}
+
+#[test]
+fn config_issues_default_to_none() {
+    let state = state();
+    let len = state.get_config_issues(1);
+    assert_eq!(read(&state, len), "[]");
+}
+
+#[test]
+fn an_unregistered_configuration_is_an_error() {
+    let state = state();
+    prepare(&state, REQUEST, b"abc");
+    assert_eq!(state.lint(2), 2);
+    let len = state.get_error_text();
+    assert!(read(&state, len).contains("configuration 2 is not registered"));
+    assert_eq!(state.get_config_issues(2), 0);
+}
