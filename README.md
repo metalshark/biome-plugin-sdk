@@ -58,6 +58,11 @@ The SDK supports `dprint-core` 0.78.0 through 0.80.6. Enable the SDK's
 its `formatting` feature explicitly. This keeps the fields of
 `SyncFormatRequest` consistent. The example guest disables both.
 
+For smaller release builds, set `strip = "symbols"` in the plugin workspace's
+`[profile.release]`, as the example guest does. This removes function names
+from Wasm stack traces. Omit it when debugging. Cargo uses the consuming
+workspace's profiles, so the SDK cannot set this for other plugins.
+
 ## Testing the Wasm exports
 
 The export macro only generates code for `wasm32-unknown-unknown`. Build

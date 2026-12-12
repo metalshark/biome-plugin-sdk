@@ -171,15 +171,22 @@ macro_rules! generate_plugin_code {
 
             // dprint schema 4
 
-            #[unsafe(no_mangle)]
-            pub fn set_override_config() {
-                STATE.set_override_config()
-            }
-
-            #[unsafe(no_mangle)]
-            pub fn set_file_path() {
-                STATE.set_file_path()
-            }
+            $crate::generate_plugin_code!(@forward STATE;
+                set_override_config();
+                set_file_path();
+                get_formatted_text() -> usize;
+                get_error_text() -> usize;
+                get_plugin_info() -> usize;
+                get_license_text() -> usize;
+                get_resolved_config(config_id: u32) -> usize;
+                get_config_diagnostics(config_id: u32) -> usize;
+                get_config_file_matching(config_id: u32) -> usize;
+                register_config(config_id: u32);
+                release_config(config_id: u32);
+                check_config_updates() -> usize;
+                get_shared_bytes_ptr() -> *const u8;
+                clear_shared_bytes(size: usize) -> *const u8;
+            );
 
             #[unsafe(no_mangle)]
             pub fn format(config_id: u32) -> u8 {
@@ -192,68 +199,8 @@ macro_rules! generate_plugin_code {
             }
 
             #[unsafe(no_mangle)]
-            pub fn get_formatted_text() -> usize {
-                STATE.get_formatted_text()
-            }
-
-            #[unsafe(no_mangle)]
-            pub fn get_error_text() -> usize {
-                STATE.get_error_text()
-            }
-
-            #[unsafe(no_mangle)]
-            pub fn get_plugin_info() -> usize {
-                STATE.get_plugin_info()
-            }
-
-            #[unsafe(no_mangle)]
-            pub fn get_license_text() -> usize {
-                STATE.get_license_text()
-            }
-
-            #[unsafe(no_mangle)]
-            pub fn get_resolved_config(config_id: u32) -> usize {
-                STATE.get_resolved_config(config_id)
-            }
-
-            #[unsafe(no_mangle)]
-            pub fn get_config_diagnostics(config_id: u32) -> usize {
-                STATE.get_config_diagnostics(config_id)
-            }
-
-            #[unsafe(no_mangle)]
-            pub fn get_config_file_matching(config_id: u32) -> usize {
-                STATE.get_config_file_matching(config_id)
-            }
-
-            #[unsafe(no_mangle)]
-            pub fn register_config(config_id: u32) {
-                STATE.register_config(config_id)
-            }
-
-            #[unsafe(no_mangle)]
-            pub fn release_config(config_id: u32) {
-                STATE.release_config(config_id)
-            }
-
-            #[unsafe(no_mangle)]
-            pub fn check_config_updates() -> usize {
-                STATE.check_config_updates()
-            }
-
-            #[unsafe(no_mangle)]
             pub fn dprint_plugin_version_4() -> u32 {
                 $crate::dprint_core::plugins::wasm::PLUGIN_SYSTEM_SCHEMA_VERSION
-            }
-
-            #[unsafe(no_mangle)]
-            pub fn get_shared_bytes_ptr() -> *const u8 {
-                STATE.get_shared_bytes_ptr()
-            }
-
-            #[unsafe(no_mangle)]
-            pub fn clear_shared_bytes(size: usize) -> *const u8 {
-                STATE.clear_shared_bytes(size)
             }
 
             // Biome lint extension
@@ -263,33 +210,25 @@ macro_rules! generate_plugin_code {
                 $crate::LINT_VERSION
             }
 
-            #[unsafe(no_mangle)]
-            pub fn get_lint_info() -> usize {
-                STATE.get_lint_info()
-            }
-
-            #[unsafe(no_mangle)]
-            pub fn set_lint_request() {
-                STATE.set_lint_request()
-            }
-
-            #[unsafe(no_mangle)]
-            pub fn lint(config_id: u32) -> u32 {
-                STATE.lint(config_id)
-            }
-
-            #[unsafe(no_mangle)]
-            pub fn get_lint_diagnostics() -> usize {
-                STATE.get_lint_diagnostics()
-            }
-
-            #[unsafe(no_mangle)]
-            pub fn get_debug_text() -> usize {
-                STATE.get_debug_text()
-            }
+            $crate::generate_plugin_code!(@forward STATE;
+                get_lint_info() -> usize;
+                set_lint_request();
+                lint(config_id: u32) -> u32;
+                get_lint_diagnostics() -> usize;
+                get_debug_text() -> usize;
+            );
 
             $($crate::__plugin_capability!($capability, STATE);)*
         };
+    };
+    // Exports with the same signature as their state method.
+    (@forward $state:ident; $($name:ident($($arg:ident: $ty:ty),*) $(-> $ret:ty)?;)+) => {
+        $(
+            #[unsafe(no_mangle)]
+            pub fn $name($($arg: $ty),*) $(-> $ret)? {
+                $state.$name($($arg),*)
+            }
+        )+
     };
 }
 
@@ -298,15 +237,10 @@ macro_rules! generate_plugin_code {
 #[macro_export]
 macro_rules! __plugin_capability {
     (fix_all, $state:ident) => {
-        #[unsafe(no_mangle)]
-        pub fn fix_all(config_id: u32) -> u32 {
-            $state.fix_all(config_id)
-        }
-
-        #[unsafe(no_mangle)]
-        pub fn get_fixed_text() -> usize {
-            $state.get_fixed_text()
-        }
+        $crate::generate_plugin_code!(@forward $state;
+            fix_all(config_id: u32) -> u32;
+            get_fixed_text() -> usize;
+        );
     };
     (debug_tree, $state:ident) => {
         #[unsafe(no_mangle)]
@@ -321,9 +255,8 @@ macro_rules! __plugin_capability {
         }
     };
     (config_issues, $state:ident) => {
-        #[unsafe(no_mangle)]
-        pub fn get_config_issues(config_id: u32) -> usize {
-            $state.get_config_issues(config_id)
-        }
+        $crate::generate_plugin_code!(@forward $state;
+            get_config_issues(config_id: u32) -> usize;
+        );
     };
 }

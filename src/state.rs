@@ -7,7 +7,7 @@
 //! path, configurations and error text.
 
 use std::borrow::Cow;
-use std::cell::{OnceCell, RefCell};
+use std::cell::{OnceCell, Ref, RefCell};
 use std::path::PathBuf;
 
 use biome_plugin_types::{AnalysisCategory, LintInfoRequest, LintRequest};
@@ -97,15 +97,17 @@ impl<Plugin: SyncPluginHandler<Config>, Config: Clone + serde::Serialize>
     pub fn format(&self, config_id: u32, range: FormatRange) -> u8 {
         self.clear_results();
         let config_id = FormatConfigId::from_raw(config_id);
-        self.ensure_initialized(config_id);
+        let resolved = self.required_config(config_id);
         let override_config = self.override_config.borrow_mut().take();
-        let resolved_configs = self.resolved_configs.borrow();
         let config = match override_config {
             Some(override_config) => Cow::Owned(
-                self.create_resolved_config_result(config_id, override_config)
-                    .config,
+                self.resolve_config(
+                    self.unresolved_configs.borrow().get(config_id).unwrap(),
+                    override_config,
+                )
+                .config,
             ),
-            None => Cow::Borrowed(&resolved_configs.get(config_id).unwrap().config),
+            None => Cow::Borrowed(&resolved.config),
         };
         let file_path = self
             .file_path
@@ -172,24 +174,18 @@ impl<Plugin: SyncPluginHandler<Config>, Config: Clone + serde::Serialize>
     }
 
     pub fn get_resolved_config(&self, config_id: u32) -> usize {
-        let bytes = self.with_resolved_config_result(config_id, |result| {
-            serde_json::to_vec(&result.config).unwrap()
-        });
-        self.set_shared_bytes(bytes)
+        let result = self.required_config(FormatConfigId::from_raw(config_id));
+        self.set_shared_bytes(serde_json::to_vec(&result.config).unwrap())
     }
 
     pub fn get_config_diagnostics(&self, config_id: u32) -> usize {
-        let bytes = self.with_resolved_config_result(config_id, |result| {
-            serde_json::to_vec(&result.diagnostics).unwrap()
-        });
-        self.set_shared_bytes(bytes)
+        let result = self.required_config(FormatConfigId::from_raw(config_id));
+        self.set_shared_bytes(serde_json::to_vec(&result.diagnostics).unwrap())
     }
 
     pub fn get_config_file_matching(&self, config_id: u32) -> usize {
-        let bytes = self.with_resolved_config_result(config_id, |result| {
-            serde_json::to_vec(&result.file_matching).unwrap()
-        });
-        self.set_shared_bytes(bytes)
+        let result = self.required_config(FormatConfigId::from_raw(config_id));
+        self.set_shared_bytes(serde_json::to_vec(&result.file_matching).unwrap())
     }
 
     // INITIALIZATION
@@ -282,34 +278,35 @@ impl<Plugin: SyncPluginHandler<Config>, Config: Clone + serde::Serialize>
         self.take_shared_bytes()
     }
 
-    fn with_resolved_config_result<R>(
+    // dprint requires a registered id. Biome actions report missing ids to the host.
+    fn required_config(
         &self,
-        config_id: u32,
-        func: impl FnOnce(&PluginResolveConfigurationResult<Config>) -> R,
-    ) -> R {
-        let config_id = FormatConfigId::from_raw(config_id);
-        self.ensure_initialized(config_id);
-        func(self.resolved_configs.borrow().get(config_id).unwrap())
+        id: FormatConfigId,
+    ) -> Ref<'_, PluginResolveConfigurationResult<Config>> {
+        self.resolved_config(id)
+            .unwrap_or_else(|| panic!("Plugin must have config set before use (id: {id:?})."))
     }
 
-    fn ensure_initialized(&self, config_id: FormatConfigId) {
-        if !self.resolved_configs.borrow().contains(config_id) {
-            let config_result = self.create_resolved_config_result(config_id, ConfigKeyMap::new());
-            self.resolved_configs
-                .borrow_mut()
-                .insert(config_id, config_result);
+    fn resolved_config(
+        &self,
+        id: FormatConfigId,
+    ) -> Option<Ref<'_, PluginResolveConfigurationResult<Config>>> {
+        let cached =
+            || Ref::filter_map(self.resolved_configs.borrow(), |configs| configs.get(id)).ok();
+        if let Some(result) = cached() {
+            return Some(result);
         }
+        let raw = self.unresolved_configs.borrow();
+        let result = self.resolve_config(raw.get(id)?, ConfigKeyMap::new());
+        self.resolved_configs.borrow_mut().insert(id, result);
+        cached()
     }
 
-    fn create_resolved_config_result(
+    fn resolve_config(
         &self,
-        config_id: FormatConfigId,
+        config: &RawFormatConfig,
         override_config: ConfigKeyMap,
     ) -> PluginResolveConfigurationResult<Config> {
-        let unresolved_configs = self.unresolved_configs.borrow();
-        let Some(config) = unresolved_configs.get(config_id) else {
-            panic!("Plugin must have config set before use (id: {config_id:?}).");
-        };
         let mut plugin_config = config.plugin.clone();
         for (key, value) in override_config {
             plugin_config.insert(key, value);
@@ -446,18 +443,11 @@ where
 
     pub fn get_config_issues(&self, config_id: u32) -> usize {
         let config_id = FormatConfigId::from_raw(config_id);
-        if !self.unresolved_configs.borrow().contains(config_id) {
+        let raw_configs = self.unresolved_configs.borrow();
+        let Some(raw) = raw_configs.get(config_id) else {
             return 0;
-        }
-        self.ensure_initialized(config_id);
-        let unresolved_configs = self.unresolved_configs.borrow();
-        let resolved_configs = self.resolved_configs.borrow();
-        let (Some(raw), Some(resolved)) = (
-            unresolved_configs.get(config_id),
-            resolved_configs.get(config_id),
-        ) else {
-            unreachable!("`ensure_initialized` resolves a registered configuration");
         };
+        let resolved = self.required_config(config_id);
         let issues =
             self.plugin()
                 .borrow_mut()
@@ -492,17 +482,11 @@ where
             Err(_) => return self.fail("the file is not valid UTF-8".to_string()),
         };
         let config_id = FormatConfigId::from_raw(config_id);
-        // dprint-core traps on an unknown id; an analysis action reports it.
-        if !self.unresolved_configs.borrow().contains(config_id) {
+        let Some(resolved) = self.resolved_config(config_id) else {
             return self.fail(format!(
                 "configuration {} is not registered",
                 config_id.as_raw()
             ));
-        }
-        self.ensure_initialized(config_id);
-        let resolved_configs = self.resolved_configs.borrow();
-        let Some(resolved) = resolved_configs.get(config_id) else {
-            unreachable!("`ensure_initialized` resolves a registered configuration");
         };
         let input = AnalysisInput {
             path: &file_path,
@@ -552,10 +536,6 @@ impl<T> ConfigIdMap<T> {
             .iter()
             .find(|(key, _)| *key == id)
             .map(|(_, value)| value)
-    }
-
-    fn contains(&self, id: FormatConfigId) -> bool {
-        self.get(id).is_some()
     }
 
     fn insert(&mut self, id: FormatConfigId, value: T) {
