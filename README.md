@@ -5,6 +5,27 @@ to a Biome build with language plugin support. The SDK exports the dprint
 schema 4 interface and version 1 of the Biome lint extension. The extension
 adds no imports, so dprint can ignore the extra exports.
 
+## Try the example
+
+With rustup installed, run this from the SDK root. The pinned toolchain
+includes the Wasm target. No Biome checkout is needed.
+
+```sh
+bash scripts/check-guest.sh
+```
+
+This tests and lints the [example plugin](tests/guest/src/lib.rs), then
+builds the Wasm module and prints its path and size. The guest lives in
+a separate Cargo workspace so it can pin its own dprint version.
+
+| Input | Formatting | Lint or fix |
+| --- | --- | --- |
+| `thing` | Appends a newline | Warns about `style/noThing`. A safe fix produces `item`. |
+| `é thing` | Preserves the accented letter | Highlights bytes `3..8`. |
+| `!bad` | Returns a formatting error | Reports a parse error at bytes `0..1`. |
+
+**[Build your own plugin](docs/plugin-authoring.md)** · [Example tests](tests/guest/tests/contract.rs) · [Agent checklist](AGENTS.md)
+
 ## Workspace
 
 - [biome_plugin_types](crates/biome_plugin_types) defines the JSON protocol.
@@ -18,18 +39,15 @@ Both crates live in this repository. For a Git dependency, use
 `https://github.com/metalshark/biome-plugin-sdk` and pin the same Git revision
 in the host and guest when updating the protocol.
 
-## Getting started
-
-Building and testing the workspace requires only this checkout.
-With rustup installed, run these commands from the SDK root. The pinned
-toolchain includes the Wasm target.
+## Checking the SDK
 
 ```sh
-cargo test
-cargo test --all-features
-cargo clippy --all-targets --all-features -- -D warnings
 cargo fmt --all --check
 cargo fmt --manifest-path tests/guest/Cargo.toml --check
+cargo test --workspace
+cargo test --workspace --all-features
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+bash scripts/check-guest.sh
 ```
 
 ## Writing a plugin
@@ -64,35 +82,36 @@ For smaller release builds, set `strip = "symbols"` in the plugin workspace's
 from Wasm stack traces. Omit it when debugging. Cargo uses the consuming
 workspace's profiles, so the SDK cannot set this for other plugins.
 
-## Testing the Wasm exports
+## Test the same Wasm in both hosts
 
-The export macro only generates code for `wasm32-unknown-unknown`. Build
-the guest separately from the SDK root.
-
-```sh
-RUSTFLAGS="-C link-arg=-zstack-size=1048576" \
-  cargo build --release --target wasm32-unknown-unknown \
-  --manifest-path tests/guest/Cargo.toml
-```
-
-Only the optional host integration test needs the [Biome fork](https://github.com/metalshark/biome).
-Set `BIOME_DIR` to a checkout with language plugin support.
+Use the installed dprint CLI with `bash scripts/check-guest.sh --dprint`,
+or run the pinned CLI with npm. For the Biome test, set `BIOME_DIR` to a
+[Biome fork](https://github.com/metalshark/biome) checkout with language
+plugin support. The flags can be combined.
 
 ```sh
-guest_dir="$PWD/tests/guest/target/wasm32-unknown-unknown/release"
-test -s "$guest_dir/sdk_guest.wasm" && \
-  BIOME_PLUGIN_TEST_GUESTS="$guest_dir" cargo test --manifest-path "$BIOME_DIR/Cargo.toml" \
-  -p biome_plugin_host --test guests sdk_guest_runs_every_capability -- --exact
+npm exec --yes --package=dprint@0.66.1 -- bash scripts/check-guest.sh --dprint
+BIOME_DIR=/path/to/biome bash scripts/check-guest.sh --biome
 ```
 
-The file check matters because the host skips missing guests. If you set
-`CARGO_TARGET_DIR`, adjust `guest_dir` to match.
+dprint checks the formatted bytes, a stable second pass and invalid input.
+Biome checks the example's exports, rules, fixes, debug output and option
+diagnostics. The script uses disposable dprint fixtures.
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| Missing `arena_pool` or an unexpected field | Run `cargo tree -e features -i dprint-core` in the plugin. Match the SDK's `formatting` feature to the resolved dprint features. |
+| Native tests pass but the host sees no plugin | Build a `cdylib` for `wasm32-unknown-unknown`. Native builds emit no plugin exports. |
+| Formatting works but a fix is unavailable | Check the host supports the lint extension, the macro lists `fix_all`, the handler implements it and the rule declares its fix kind. |
+| A host test passes instantly | Check the selected test count and module path. The fork can skip absent guests. Use `--biome` to build and check the fixture first. |
 
 ## CI
 
 CI checks formatting, runs tests and Clippy across the workspace with
-`dprint-core` 0.78.0, 0.80.0 and 0.80.6, and builds the Wasm guest using
-its pinned version (0.80.0).
+`dprint-core` 0.78.0, 0.80.0 and 0.80.6, and exercises the guest built with
+0.80.0 in dprint. The Biome integration check runs locally.
 
 ## Licence
 

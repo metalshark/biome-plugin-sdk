@@ -24,8 +24,6 @@ jobs:
       - run: cargo test --workspace --locked
       - run: cargo test --workspace --locked --all-features
       - run: cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
-      - name: Build the test plugin
+      - name: Test the example plugin in dprint
         if: matrix.dprint == '0.80.0'
-        env:
-          RUSTFLAGS: -C link-arg=-zstack-size=1048576
-        run: cargo build --release --target wasm32-unknown-unknown --manifest-path tests/guest/Cargo.toml
+        run: npm exec --yes --package=dprint@0.66.1 -- bash scripts/check-guest.sh --dprint

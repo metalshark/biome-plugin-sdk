@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ByteRange, Span, TextEdit};
 
-/// The result of `get_lint_diagnostics` and `get_syntax_diagnostics`.
+/// The result of `get_lint_diagnostics`, including syntax-only requests.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
