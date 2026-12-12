@@ -3,11 +3,9 @@ name        = "biome_plugin_sdk"
 version     = "0.7.3"
 authors     = ["Biome Developers and Contributors"]
 edition     = "2024"
-description = "Writes the exports of a dprint schema 4 plugin with the Biome lint extension"
-homepage    = "https://biomejs.dev/"
-repository  = "https://github.com/biomejs/biome"
+description = "Build WebAssembly plugins for dprint schema 4 and the Biome lint extension"
 license     = "MIT OR Apache-2.0"
-include     = ["LICENSE-dprint-core", "src/**/*"]
+include     = ["LICENSE-*", "README.md", "src/**/*"]
 publish     = false
 
 [features]
