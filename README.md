@@ -86,7 +86,7 @@ npm exec --yes --package=dprint@0.66.1 -- bash scripts/check-guest.sh --dprint
 BIOME_DIR=/path/to/biome bash scripts/check-guest.sh --biome
 ```
 
-dprint checks the formatted bytes, a stable second pass and invalid input.
+dprint checks formatted bytes, a stable second pass, invalid input and unknown options.
 Biome checks the example's exports, rules, fixes, debug output and option
 diagnostics. The script uses disposable dprint fixtures.
 

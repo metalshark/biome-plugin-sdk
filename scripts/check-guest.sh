@@ -55,7 +55,14 @@ if $dprint; then
       echo "Expected the guest to reject a line starting with !" >&2
       exit 1
     fi
-    echo "dprint passed formatting, stability and error checks."
+    printf 'thing\n' > example.sdk
+    echo '{"plugins":["./sdk_guest.wasm"],"includes":["*.sdk"],"sdk":{"typo":true}}' > dprint.json
+    if dprint check > error.log 2>&1 || ! grep -Fq 'typo' error.log; then
+      cat error.log >&2
+      echo "Expected dprint to report the unknown sdk option" >&2
+      exit 1
+    fi
+    echo "dprint passed formatting, stability, error and configuration checks."
   )
 fi
 if $biome; then

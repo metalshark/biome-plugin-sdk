@@ -11,7 +11,9 @@ use biome_plugin_sdk::types::{
     LintInfoRequest, LintRequest, RuleInfo, Severity, Span,
 };
 use biome_plugin_sdk::{AnalysisInput, FixOutcome, LintHandler};
-use dprint_core::configuration::{ConfigKeyMap, GlobalConfiguration};
+use dprint_core::configuration::{
+    ConfigKeyMap, GlobalConfiguration, get_unknown_property_diagnostics,
+};
 use dprint_core::plugins::{
     CheckConfigUpdatesMessage, ConfigChange, FileMatchingInfo, FormatError, FormatResult,
     PluginInfo, PluginResolveConfigurationResult, SyncFormatRequest, SyncHostFormatRequest,
@@ -27,7 +29,7 @@ pub struct SdkGuest;
 impl SyncPluginHandler<Configuration> for SdkGuest {
     fn resolve_config(
         &mut self,
-        _config: ConfigKeyMap,
+        config: ConfigKeyMap,
         _global_config: &GlobalConfiguration,
     ) -> PluginResolveConfigurationResult<Configuration> {
         PluginResolveConfigurationResult {
@@ -36,7 +38,7 @@ impl SyncPluginHandler<Configuration> for SdkGuest {
                 file_names: Vec::new(),
                 additive: false,
             },
-            diagnostics: Vec::new(),
+            diagnostics: get_unknown_property_diagnostics(config),
             config: Configuration {},
         }
     }
@@ -112,7 +114,12 @@ impl LintHandler<Configuration> for SdkGuest {
         let mut errors = syntax(input.text).peekable();
         let has_errors = errors.peek().is_some();
         if wants(request, AnalysisCategory::Syntax) {
-            diagnostics.extend(errors.filter(|d| in_scope(request, d.range)).take(limit));
+            diagnostics.extend(
+                errors
+                    .filter(|r| in_scope(request, *r))
+                    .take(limit)
+                    .map(syntax_error),
+            );
         }
         if rule_selected(request) {
             let matches = input
@@ -120,7 +127,7 @@ impl LintHandler<Configuration> for SdkGuest {
                 .match_indices("thing")
                 .filter_map(|(start, word)| {
                     let range = ByteRange::new(start as u32, (start + word.len()) as u32)?;
-                    in_scope(request, Some(range)).then_some(range)
+                    in_scope(request, range).then_some(range)
                 });
             for range in matches.take(limit - diagnostics.len()) {
                 diagnostics.push(
@@ -202,30 +209,35 @@ fn rule_selected(request: &LintRequest) -> bool {
         && !request.skip.iter().any(selects)
 }
 
-fn in_scope(request: &LintRequest, range: Option<ByteRange>) -> bool {
+fn in_scope(request: &LintRequest, span: ByteRange) -> bool {
     request.ranges.is_empty()
-        || range.is_none_or(|span| {
-            request
-                .ranges
-                .iter()
-                .any(|r| r.start() < span.end() && span.start() < r.end())
+        || request.ranges.iter().any(|r| {
+            if r.start() == r.end() {
+                // A cursor can touch either edge of a token.
+                (span.start()..=span.end()).contains(&r.start())
+            } else {
+                r.start() < span.end() && span.start() < r.end()
+            }
         })
 }
 
-fn syntax(text: &str) -> impl Iterator<Item = Diagnostic> + '_ {
+fn syntax(text: &str) -> impl Iterator<Item = ByteRange> + '_ {
     let mut offset = 0;
     text.split_inclusive('\n').filter_map(move |line| {
         let start = offset;
         offset += line.len();
-        line.starts_with('!').then(|| {
-            Diagnostic::new(
-                Severity::Error,
-                vec![Span::plain("A line can't start with `!`.")],
-            )
-            .with_category("parse")
-            .with_range(ByteRange::new(start as u32, (start + 1) as u32).unwrap())
-        })
+        line.starts_with('!')
+            .then(|| ByteRange::new(start as u32, (start + 1) as u32).unwrap())
     })
+}
+
+fn syntax_error(range: ByteRange) -> Diagnostic {
+    Diagnostic::new(
+        Severity::Error,
+        vec![Span::plain("A line can't start with `!`.")],
+    )
+    .with_category("parse")
+    .with_range(range)
 }
 
 biome_plugin_sdk::generate_plugin_code!(SdkGuest, SdkGuest, Configuration; fix_all, debug_tree, debug_formatter_ir, config_issues);

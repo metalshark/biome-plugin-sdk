@@ -17,6 +17,7 @@ struct Config;
 struct Handler {
     resolutions: usize,
     last_request: Option<LintRequest>,
+    syntax_limit: Option<u32>,
 }
 
 impl SyncPluginHandler<Config> for Handler {
@@ -99,14 +100,17 @@ impl LintHandler<Config> for Handler {
         }
     }
 
-    fn syntax_diagnostics(
-        &mut self,
-        _input: AnalysisInput<'_, Config>,
-    ) -> Result<Analysis, String> {
-        Ok(Analysis::new().with_diagnostics(vec![Diagnostic::new(
-            Severity::Error,
-            vec![Span::plain("syntax")],
-        )]))
+    fn syntax_diagnostics(&mut self, input: AnalysisInput<'_, Config>) -> Result<Analysis, String> {
+        self.syntax_limit = SYNTAX_LIMIT.get();
+        if input.text == "fail" {
+            return Err("syntax failed".into());
+        }
+        Ok(Analysis::new()
+            .with_has_errors(true)
+            .with_diagnostics(vec![Diagnostic::new(
+                Severity::Error,
+                vec![Span::plain("syntax")],
+            )]))
     }
 
     fn fix_all(
@@ -213,10 +217,54 @@ fn a_syntax_only_request_goes_to_syntax_diagnostics() {
 }
 
 #[test]
+fn biome_syntax_checks_use_the_override_and_keep_parse_status_when_capped() {
+    let state = state();
+    for limit in [1000, 0] {
+        let json = format!(
+            r#"{{"version":1,"categories":["syntax"],"actions":false,"maxDiagnostics":{limit}}}"#
+        );
+        prepare(&state, &json, b"abc");
+        assert_eq!(state.lint(1), 1);
+        let analysis: Analysis =
+            serde_json::from_str(&read(&state, state.get_lint_diagnostics())).unwrap();
+        assert!(analysis.has_errors);
+        assert_eq!(analysis.diagnostics.len(), usize::from(limit != 0));
+        assert!(state.plugin().borrow().last_request.is_none());
+        assert_eq!(state.plugin().borrow().syntax_limit, Some(limit));
+        assert_eq!(SYNTAX_LIMIT.get(), None);
+    }
+
+    prepare(
+        &state,
+        r#"{"categories":["syntax"],"maxDiagnostics":1}"#,
+        b"fail",
+    );
+    assert_eq!(state.lint(1), 2);
+    assert_eq!(SYNTAX_LIMIT.get(), None);
+    assert_eq!(state.get_lint_diagnostics(), 0);
+}
+
+#[test]
+fn an_override_resolves_only_the_effective_config_and_never_replaces_the_base() {
+    let state = state();
+    for (overridden, resolutions) in [(true, 1), (false, 2), (true, 3), (false, 3)] {
+        if overridden {
+            put(&state, br#"{"indentWidth":4}"#);
+            state.set_override_config();
+        }
+        put(&state, b"a.test");
+        state.set_file_path();
+        put(&state, b"abc");
+        assert_eq!(state.format(1, None), 1);
+        assert_eq!(state.plugin().borrow().resolutions, resolutions);
+    }
+}
+
+#[test]
 fn syntax_options_reach_lint_unchanged() {
     for option in [
         r#""ranges":[{"start":3,"end":4}]"#,
-        r#""maxDiagnostics":0"#,
+        r#""maxDiagnostics":0,"ranges":[{"start":3,"end":4}]"#,
         r#""skip":["group/rule"]"#,
         r#""only":["group"]"#,
         r#""actions":true"#,

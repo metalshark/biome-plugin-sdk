@@ -10,12 +10,21 @@ so fixes preserve comments, strings and unrelated tokens.
 
 1. Copy [the guest](../tests/guest) without `target` or `Cargo.lock`.
    Rename the package and its test imports. Keep `cdylib` for Wasm and
-   `rlib` for native tests. Run `rustup target add wasm32-unknown-unknown`.
-2. Replace the SDK path with a Git pin matching your host. For example,
+   `rlib` for native tests. Copy [rust-toolchain.toml](../rust-toolchain.toml)
+   into the new root, or run `rustup target add wasm32-unknown-unknown`
+   with your own Rust toolchain.
+2. Replace the SDK path in `Cargo.toml` with a published Git revision.
+   Run this to print a dependency line pinned to the current SDK `main`:
 
-   ```toml
-   biome_plugin_sdk = { git = "https://github.com/metalshark/biome-plugin-sdk", rev = "8a129251296c229e5bd5cf9436a41f5a97e9d7cb" }
+   ```sh
+   sdk=https://github.com/metalshark/biome-plugin-sdk
+   git ls-remote --exit-code "$sdk" refs/heads/main |
+     awk -v url="$sdk" '{printf "biome_plugin_sdk = { git = \"%s\", rev = \"%s\" }\n", url, $1}'
    ```
+
+   After an SDK fix, update `rev`, refresh `Cargo.lock`
+   with `cargo check` and retest the Wasm in both hosts. For protocol changes,
+   update the host's `biome_plugin_types` pin to the same revision.
 
 3. Change the name, version, configuration key and file extensions in
    `SyncPluginHandler`. Give the language its own ID in `lint_info`. Return
@@ -39,10 +48,13 @@ These provide no access to host files, environment variables or networking.
 A Wasm start section is allowed, but a command exporting `_start` without
 `_initialize` is rejected. Older builds may reject these modules.
 
-The fork's 16 MiB default input limit applies to source text. Runtime
-memory and time limits still apply even when the loader accepts larger
-modules. If embedded formatting returns `Ok(None)`, preserve the embedded
-text and continue formatting the surrounding document.
+The fork defaults to 16 MiB of source text and a 256 MiB ceiling per SDK
+instance, shared by linear memory and the Wasm GC heap. Only WASI modules
+declaring at least 128 MiB of initial linear memory get the 1.5 GiB ceiling.
+These are host limits. No SDK flag is needed.
+
+If embedded formatting returns `Ok(None)`, preserve the embedded text and
+continue formatting the surrounding document.
 
 ## Match files and options across hosts
 
@@ -83,9 +95,13 @@ verify a known warning. Test that schema defaults match the resolved defaults.
 | Fix | Respect the requested mode. The default is safe. Suppression mode inserts comments only in languages that support them. | Set `maxDiagnostics` to zero. Apply all eligible fixes, then check the remaining parse status. |
 | Configuration | Use dprint diagnostics for dprint options. If exporting `config_issues`, return the structured path to each bad key. | Try an unknown key, then a valid configuration on the same instance. |
 
-Plain syntax checks use `syntax_diagnostics`, which defaults to calling `lint`.
-Syntax checks with ranges, limits or other options go directly to `lint` so
-the handler receives the full request.
+Biome sends `maxDiagnostics` even for whole-file syntax checks. These use
+`syntax_diagnostics`, which forwards the limit to `lint` by default. The SDK
+caps an override's output and keeps `has_errors` even at zero. Ranges, rule
+filters, actions or fix options send the original request straight to `lint`.
+SDK revision `d6f8512` routes capped checks directly to `lint`. Keep syntax
+handling there when supporting that revision.
+
 The example opts out of ranged fixes and suppression edits. It still returns
 analysis for unchanged text. It does not implement editor actions.
 
@@ -96,6 +112,12 @@ UTF-8 bytes. Use parser byte offsets or `match_indices`. Validate endpoints
 before slicing and use half-open intervals. After replacing `thing` with
 `item`, every following byte moves left by one. Recompute diagnostics
 against the returned text. Test that fixing it again produces `None`.
+
+An empty `ranges` list selects the whole file. A single `p..p` represents a
+cursor. The example includes tokens touching the cursor at either edge.
+For nonempty selections it requires overlapping bytes. Test start, end and
+adjacent positions, and use the same rule for diagnostics and actions.
+Range selection is plugin policy. Edits always use half-open byte offsets.
 
 ## Keep expensive work proportional to the request
 

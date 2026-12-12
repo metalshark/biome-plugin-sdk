@@ -109,14 +109,15 @@ pub trait LintHandler<Config> {
         Err(unsupported("fix_all"))
     }
 
-    /// Returns syntax errors for a whole-file syntax check with default options.
-    /// Syntax requests with ranges, limits or other options go directly to
-    /// [`Self::lint`] with the original request.
-    ///
-    /// The default runs [`Self::lint`] with only the `syntax` category.
+    /// Checks the whole file for syntax errors. Biome supplies a diagnostic
+    /// limit even for this check. The default passes it to [`Self::lint`].
+    /// The SDK also caps the output of overrides and preserves `has_errors`.
+    /// Requests with ranges, filters, actions or fix options go to [`Self::lint`]
+    /// with the original request.
     fn syntax_diagnostics(&mut self, input: AnalysisInput<'_, Config>) -> Result<Analysis, String> {
-        let request =
+        let mut request =
             LintRequest::new(LINT_VERSION).with_categories(vec![AnalysisCategory::Syntax]);
+        request.max_diagnostics = state::SYNTAX_LIMIT.get();
         self.lint(&request, input)
     }
 

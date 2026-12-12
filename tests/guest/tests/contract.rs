@@ -130,3 +130,60 @@ fn cancelled_requests_return_errors_before_editing() {
     assert!(SdkGuest.lint(&request, cancelled()).is_err());
     assert!(SdkGuest.fix_all(&request, cancelled()).is_err());
 }
+
+#[test]
+fn syntax_ranges_filter_before_the_budget_and_preserve_parse_status() {
+    let text = "!é\n!b\n";
+    let request = LintRequest::new(LINT_VERSION)
+        .with_categories(vec![AnalysisCategory::Syntax])
+        .with_ranges(vec![ByteRange::new(4, 5).unwrap()])
+        .with_max_diagnostics(1);
+    let result = SdkGuest.lint(&request, input(text)).unwrap();
+    assert!(result.has_errors);
+    assert_eq!(result.diagnostics.len(), 1);
+    assert_eq!(result.diagnostics[0].range, ByteRange::new(4, 5));
+    let capped = SdkGuest
+        .lint(&request.with_max_diagnostics(0), input(text))
+        .unwrap();
+    assert!(capped.has_errors);
+    assert!(capped.diagnostics.is_empty());
+}
+
+#[test]
+fn a_cursor_touches_both_token_edges_but_adjacent_selections_do_not() {
+    for (start, end, expected) in [
+        (3, 3, 1),
+        (5, 5, 1),
+        (8, 8, 1),
+        (0, 3, 0),
+        (8, 9, 0),
+        (9, 9, 0),
+    ] {
+        let request =
+            LintRequest::new(LINT_VERSION).with_ranges(vec![ByteRange::new(start, end).unwrap()]);
+        let result = SdkGuest.lint(&request, input("é thing\n")).unwrap();
+        assert_eq!(result.diagnostics.len(), expected, "{start}..{end}");
+    }
+}
+
+#[test]
+fn unknown_options_reach_both_hosts_and_clear_on_reconfiguration() {
+    use dprint_core::configuration::{ConfigKeyMap, GlobalConfiguration};
+    let global = GlobalConfiguration::default();
+    let mut raw = ConfigKeyMap::new();
+    raw.insert("typo".into(), true.into());
+    let resolved = SdkGuest.resolve_config(raw.clone(), &global);
+    assert_eq!(resolved.diagnostics.len(), 1);
+    assert_eq!(resolved.diagnostics[0].property_name, "typo");
+    let issues = SdkGuest.config_issues(&raw, &global, &resolved.config);
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].path, ["typo"]);
+    raw.clear();
+    let valid = SdkGuest.resolve_config(raw.clone(), &global);
+    assert!(valid.diagnostics.is_empty());
+    assert!(
+        SdkGuest
+            .config_issues(&raw, &global, &valid.config)
+            .is_empty()
+    );
+}
