@@ -157,8 +157,8 @@ Use `quickFix`, `source`, `refactor`, `other` or a dotted subtype such as
   Check `actions` and the diagnostic budget before computing edits. Keep
   the reporting budget separate from fix eligibility. The example uses
   binary search for more than eight non-overlapping ranges, including adjacent
-  ranges. It sorts a copy only when needed. Small or overlapping selections
-  use a linear scan.
+  ranges. For unordered selections it scans once and sorts a private copy
+  only on a second lookup. Small or overlapping selections use a linear scan.
 - **Work reused.** Validate rule options during configuration resolution.
   Reuse file-wide computations within a request. When caching across calls,
   include the text and effective options in the key. Test the same path

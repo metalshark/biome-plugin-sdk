@@ -491,3 +491,42 @@ fn utf8_across_block_boundaries_is_validated_before_analysis() {
         assert!(read(&state, state.get_error_text()).contains("not valid UTF-8"));
     }
 }
+
+#[test]
+fn registration_reuses_small_buffers_and_clears_old_bytes() {
+    let state = state();
+    let ptr = state.get_shared_bytes_ptr();
+    let len = state.get_resolved_config(1);
+    assert_eq!(state.get_shared_bytes_ptr(), ptr);
+    assert_eq!(read(&state, len), "null");
+    assert_eq!(state.clear_shared_bytes(8), ptr);
+    assert_eq!(&*state.shared_bytes.borrow(), &[0; 8]);
+
+    put(&state, &vec![b'x'; 65536]);
+    let len = state.get_resolved_config(1);
+    assert_eq!(read(&state, len), "null");
+    assert!(state.shared_bytes.borrow().capacity() < 65536);
+}
+
+#[test]
+fn replacing_one_registration_keeps_other_resolutions() {
+    let state = state();
+    let register = |id| {
+        put(&state, br#"{"plugin":{},"global":{}}"#);
+        state.register_config(id);
+    };
+    register(2);
+    assert!(state.plugin.get().is_none());
+    state.get_resolved_config(1);
+    state.get_config_diagnostics(2);
+    register(1);
+    state.get_config_file_matching(2);
+    assert_eq!(state.plugin().borrow().resolutions, 2);
+    state.get_config_issues(1);
+    assert_eq!(state.plugin().borrow().resolutions, 3);
+    state.release_config(1);
+    assert_eq!(state.get_config_issues(1), 0);
+    prepare(&state, REQUEST, "é".as_bytes());
+    assert_eq!(state.lint(2), 1);
+    assert_eq!(state.plugin().borrow().resolutions, 3);
+}

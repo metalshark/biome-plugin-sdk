@@ -52,8 +52,7 @@ pub struct PluginState<Plugin, Config: Clone + serde::Serialize> {
     file_path: RefCell<Option<PathBuf>>,
     formatted_text: RefCell<Option<Vec<u8>>>,
     error_text: RefCell<Option<String>>,
-    unresolved_configs: RefCell<ConfigIdMap<RawFormatConfig>>,
-    resolved_configs: RefCell<ConfigIdMap<PluginResolveConfigurationResult<Config>>>,
+    configs: RefCell<ConfigIdMap<RegisteredConfig<Config>>>,
     #[cfg(feature = "formatting")]
     arena_pool: OnceCell<dprint_core::formatting::ArenaPool>,
     /// The request from `set_lint_request`, or why it couldn't be read.
@@ -81,8 +80,7 @@ impl<Plugin, Config: Clone + serde::Serialize> PluginState<Plugin, Config> {
             file_path: RefCell::new(None),
             formatted_text: RefCell::new(None),
             error_text: RefCell::new(None),
-            unresolved_configs: RefCell::new(ConfigIdMap::new()),
-            resolved_configs: RefCell::new(ConfigIdMap::new()),
+            configs: RefCell::new(ConfigIdMap::new()),
             #[cfg(feature = "formatting")]
             arena_pool: OnceCell::new(),
             lint_request: RefCell::new(None),
@@ -120,7 +118,7 @@ impl<Plugin: SyncPluginHandler<Config>, Config: Clone + serde::Serialize>
         let config = match override_config {
             Some(override_config) => Cow::Owned(
                 self.resolve_config(
-                    self.unresolved_configs.borrow().get(config_id).unwrap(),
+                    &self.configs.borrow().get(config_id).unwrap().raw,
                     override_config,
                 )
                 .config,
@@ -196,35 +194,46 @@ impl<Plugin: SyncPluginHandler<Config>, Config: Clone + serde::Serialize>
 
     pub fn get_resolved_config(&self, config_id: u32) -> usize {
         let result = self.required_config(FormatConfigId::from_raw(config_id));
-        self.set_shared_bytes(serde_json::to_vec(&result.config).unwrap())
+        self.write_config_json(&result.config)
     }
 
     pub fn get_config_diagnostics(&self, config_id: u32) -> usize {
         let result = self.required_config(FormatConfigId::from_raw(config_id));
-        self.set_shared_bytes(serde_json::to_vec(&result.diagnostics).unwrap())
+        self.write_config_json(&result.diagnostics)
     }
 
     pub fn get_config_file_matching(&self, config_id: u32) -> usize {
         let result = self.required_config(FormatConfigId::from_raw(config_id));
-        self.set_shared_bytes(serde_json::to_vec(&result.file_matching).unwrap())
+        self.write_config_json(&result.file_matching)
+    }
+
+    fn write_config_json(&self, value: &impl serde::Serialize) -> usize {
+        let mut bytes = self.shared_bytes.borrow_mut();
+        reset_buffer(&mut bytes, 0);
+        serde_json::to_writer(&mut *bytes, value).unwrap();
+        bytes.len()
     }
 
     // INITIALIZATION
 
     pub fn register_config(&self, config_id: u32) {
         let config_id = FormatConfigId::from_raw(config_id);
-        let bytes = self.take_shared_bytes();
-        let config: RawFormatConfig = serde_json::from_slice(&bytes).unwrap();
-        self.unresolved_configs
-            .borrow_mut()
-            .insert(config_id, config);
-        self.resolved_configs.borrow_mut().remove(config_id);
+        let mut bytes = self.shared_bytes.borrow_mut();
+        let raw = serde_json::from_slice(&bytes).unwrap();
+        reset_buffer(&mut bytes, 0);
+        self.configs.borrow_mut().insert(
+            config_id,
+            RegisteredConfig {
+                raw,
+                resolved: OnceCell::new(),
+            },
+        );
     }
 
     pub fn release_config(&self, config_id: u32) {
-        let config_id = FormatConfigId::from_raw(config_id);
-        self.unresolved_configs.borrow_mut().remove(config_id);
-        self.resolved_configs.borrow_mut().remove(config_id);
+        self.configs
+            .borrow_mut()
+            .remove(FormatConfigId::from_raw(config_id));
     }
 
     pub fn check_config_updates(&self) -> usize {
@@ -244,7 +253,7 @@ impl<Plugin: SyncPluginHandler<Config>, Config: Clone + serde::Serialize>
 
     pub fn clear_shared_bytes(&self, size: usize) -> *const u8 {
         let mut shared_bytes = self.shared_bytes.borrow_mut();
-        *shared_bytes = vec![0; size];
+        reset_buffer(&mut shared_bytes, size);
         shared_bytes.as_mut_ptr()
     }
 
@@ -312,15 +321,19 @@ impl<Plugin: SyncPluginHandler<Config>, Config: Clone + serde::Serialize>
         &self,
         id: FormatConfigId,
     ) -> Option<Ref<'_, PluginResolveConfigurationResult<Config>>> {
-        let cached =
-            || Ref::filter_map(self.resolved_configs.borrow(), |configs| configs.get(id)).ok();
-        if let Some(result) = cached() {
-            return Some(result);
-        }
-        let raw = self.unresolved_configs.borrow();
-        let result = self.resolve_config(raw.get(id)?, ConfigKeyMap::new());
-        self.resolved_configs.borrow_mut().insert(id, result);
-        cached()
+        Ref::filter_map(self.configs.borrow(), |configs| {
+            configs.get(id).map(|entry| self.resolve_entry(entry))
+        })
+        .ok()
+    }
+
+    fn resolve_entry<'a>(
+        &self,
+        entry: &'a RegisteredConfig<Config>,
+    ) -> &'a PluginResolveConfigurationResult<Config> {
+        entry
+            .resolved
+            .get_or_init(|| self.resolve_config(&entry.raw, ConfigKeyMap::new()))
     }
 
     fn resolve_config(
@@ -500,11 +513,12 @@ where
 
     pub fn get_config_issues(&self, config_id: u32) -> usize {
         let config_id = FormatConfigId::from_raw(config_id);
-        let raw_configs = self.unresolved_configs.borrow();
-        let Some(raw) = raw_configs.get(config_id) else {
+        let configs = self.configs.borrow();
+        let Some(entry) = configs.get(config_id) else {
             return 0;
         };
-        let resolved = self.required_config(config_id);
+        let raw = &entry.raw;
+        let resolved = self.resolve_entry(entry);
         let issues =
             self.plugin()
                 .borrow_mut()
@@ -571,6 +585,22 @@ impl CancellationToken for HostCancellationToken {
         // SAFETY: a host function without arguments
         unsafe { host::host_has_cancelled() == 1 }
     }
+}
+
+// Keep small buffers across configuration calls, but release large results.
+fn reset_buffer(bytes: &mut Vec<u8>, size: usize) {
+    if size > bytes.capacity() || bytes.capacity() > 1024 {
+        *bytes = vec![0; size];
+    } else {
+        bytes.clear();
+        bytes.resize(size, 0);
+    }
+}
+
+/// Replacing a registration also discards its lazily resolved configuration.
+struct RegisteredConfig<Config: Clone + serde::Serialize> {
+    raw: RawFormatConfig,
+    resolved: OnceCell<PluginResolveConfigurationResult<Config>>,
 }
 
 /// A sorted map keyed by config id.
