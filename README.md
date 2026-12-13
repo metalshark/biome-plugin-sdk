@@ -24,7 +24,7 @@ a separate Cargo workspace so it can pin its own dprint version.
 | `é thing` | Preserves the accented letter | Highlights bytes `3..8`. |
 | `!bad` | Returns a formatting error | Reports a parse error at bytes `0..1`. |
 
-**[Build your own plugin](docs/plugin-authoring.md)** · [Example tests](tests/guest/tests/contract.rs) · [Agent checklist](AGENTS.md)
+**[Build your own plugin](docs/plugin-authoring.md)** · [Example tests](tests/guest/tests/contract.rs) · [Contributing](CONTRIBUTING.md) · [Agent checklist](AGENTS.md)
 
 ## Workspace
 
