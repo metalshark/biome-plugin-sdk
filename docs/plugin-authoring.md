@@ -86,6 +86,23 @@ on those files. Restore the originals, run `dprint fmt` then `biome format`,
 and check that neither second pass requests changes. Use `biome lint` to
 verify a known warning. Test that schema defaults match the resolved defaults.
 
+### Try the example guest in Biome
+
+For the unmodified guest, leave `options` out of `biome.json`.
+Run the fork's CLI beside the configured module. The three lint commands
+report one warning, skip it, then apply the safe fix that writes `item`.
+
+```sh
+printf 'thing\n' > example.sdk
+biome lint --only=sdk/style/noThing example.sdk
+biome lint --skip=sdk/style/noThing example.sdk
+biome lint --write --only=sdk/style/noThing example.sdk
+```
+
+CLI selectors include the language ID. The handler receives `style/noThing`.
+Set `RuleInfo::with_recommended(true)` for rules enabled by default and test
+that an unfiltered request runs them. The handler implements rule selection.
+
 ## Decide what each request can change
 
 | Request | Expected behaviour | Regression case |
@@ -100,8 +117,10 @@ Biome rejects a plugin if it reports any dprint configuration diagnostic.
 For a recoverable warning, return only a structured `ConfigIssue`. The
 example rejects unknown keys in both hosts.
 
-The SDK caps diagnostic output for lint, syntax and fixes. It preserves
-`has_errors` and fixed text even at zero. Biome sends `maxDiagnostics` even
+The fork defaults to 1,000 diagnostics per plugin request. The CLI flag
+`--max-diagnostics=none` removes the display limit only. The SDK caps reported
+diagnostics for lint, syntax and fixes while preserving `has_errors` and
+fixed text even at zero. Biome sends `maxDiagnostics` even
 for whole-file syntax checks. These use `syntax_diagnostics`, which forwards
 the limit to `lint` by default. Ranges, filters, actions or fix options send
 the original request straight to `lint`.
@@ -132,8 +151,8 @@ Use `quickFix`, `source`, `refactor`, `other` or a dotted subtype such as
 - **Work skipped.** Exercise a narrow range on a file with many warnings.
   Check `actions` and the diagnostic budget before computing edits. Keep
   the reporting budget separate from fix eligibility. The example uses
-  binary search for more than eight sorted, separated ranges and a linear
-  scan for small, touching, overlapping or unordered selections.
+  binary search for more than eight sorted, non-overlapping ranges, including
+  adjacent ranges. Small, overlapping or unordered selections use a linear scan.
 - **Work reused.** Validate rule options during configuration resolution.
   Reuse file-wide computations within a request. When caching across calls,
   include the text and effective options in the key. Test the same path

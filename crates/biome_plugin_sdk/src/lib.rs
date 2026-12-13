@@ -235,12 +235,23 @@ macro_rules! generate_plugin_code {
                 set_lint_request();
                 lint(config_id: u32) -> u32;
                 get_lint_diagnostics() -> usize;
-                get_debug_text() -> usize;
             );
 
+            $crate::generate_plugin_code!(@debug_getter STATE; $($capability)*);
             $($crate::__plugin_capability!($capability, STATE);)*
         };
     };
+    // Both debug actions share one getter. Stop at the first debug capability.
+    (@debug_getter $state:ident; debug_tree $($rest:ident)*) => {
+        $crate::generate_plugin_code!(@forward $state; get_debug_text() -> usize;);
+    };
+    (@debug_getter $state:ident; debug_formatter_ir $($rest:ident)*) => {
+        $crate::generate_plugin_code!(@forward $state; get_debug_text() -> usize;);
+    };
+    (@debug_getter $state:ident; $other:ident $($rest:ident)*) => {
+        $crate::generate_plugin_code!(@debug_getter $state; $($rest)*);
+    };
+    (@debug_getter $state:ident;) => {};
     // Exports with the same signature as their state method.
     (@forward $state:ident; $($name:ident($($arg:ident: $ty:ty),*) $(-> $ret:ty)?;)+) => {
         $(

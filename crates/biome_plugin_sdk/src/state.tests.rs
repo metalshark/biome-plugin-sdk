@@ -440,3 +440,19 @@ fn formatting_and_analysis_share_the_cached_config_until_replaced_or_released() 
     assert_eq!(state.lint(1), 2);
     assert_eq!(state.get_config_issues(1), 0);
 }
+
+#[test]
+fn debug_actions_share_one_getter_and_other_capabilities_emit_none() {
+    struct Stub;
+    impl Stub {
+        fn get_debug_text(&self) -> usize {
+            42
+        }
+    }
+
+    // Any extra getter here would cause a duplicate definition.
+    crate::generate_plugin_code!(@debug_getter Stub;);
+    crate::generate_plugin_code!(@debug_getter Stub; fix_all config_issues);
+    crate::generate_plugin_code!(@debug_getter Stub; fix_all debug_formatter_ir debug_tree);
+    assert_eq!(get_debug_text(), 42);
+}
