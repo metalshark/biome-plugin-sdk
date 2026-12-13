@@ -2,11 +2,12 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 /// A range of UTF-8 byte offsets into the text of one call, from `start`
 /// (inclusive) to `end` (exclusive). `start` is never after `end`.
+/// Ordering compares the start first, then the end.
 ///
 /// The host rejects the entire analysis if an endpoint falls outside the
 /// text or splits a UTF-8 character. Each edit list must be sorted by start
 /// offset and contain no overlapping edits.
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ByteRange {

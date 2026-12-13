@@ -297,3 +297,20 @@ fn syntax_skips_clean_lines_and_ignores_mid_line_bangs() {
         ByteRange::new(start + 4, start + 5)
     );
 }
+
+#[test]
+fn unordered_selections_keep_matches_before_and_after_sorting() {
+    let mut ranges = (2..12)
+        .map(|i| ByteRange::new(i, i).unwrap())
+        .collect::<Vec<_>>();
+    ranges.rotate_left(3);
+    let request = LintRequest::new(LINT_VERSION).with_ranges(ranges);
+    let text = "éthing thing thing";
+    let result = SdkGuest.lint(&request, input(text)).unwrap();
+    assert_eq!(result.diagnostics.len(), 2);
+    assert_eq!(result.diagnostics[0].range, ByteRange::new(2, 7));
+    assert_eq!(result.diagnostics[1].range, ByteRange::new(8, 13));
+    let capped = request.with_max_diagnostics(1);
+    let first = SdkGuest.lint(&capped, input(text)).unwrap();
+    assert_eq!(first.diagnostics, result.diagnostics[..1]);
+}

@@ -109,7 +109,7 @@ impl LintHandler<Configuration> for SdkGuest {
             return Err("lint cancelled".into());
         }
         let limit = request.max_diagnostics.map_or(usize::MAX, |n| n as usize);
-        let in_scope = range_filter(&request.ranges);
+        let mut in_scope = range_filter(&request.ranges);
         let mut diagnostics = Vec::new();
         // Filtering diagnostics must preserve the parse status.
         let mut errors = syntax(input.text).peekable();
@@ -212,16 +212,35 @@ fn rule_selected(request: &LintRequest) -> bool {
 }
 
 // Borrow ordered selections. Sort a private copy only for large out-of-order requests.
-fn range_filter(ranges: &[ByteRange]) -> impl Fn(ByteRange) -> bool + '_ {
+fn range_filter(ranges: &[ByteRange]) -> impl FnMut(ByteRange) -> bool + '_ {
+    use std::borrow::Cow;
     use std::cmp::Ordering::{Equal, Greater, Less};
+    use std::collections::BinaryHeap;
+
     let large = ranges.len() > 8;
-    let mut ranges = std::borrow::Cow::Borrowed(ranges);
-    let key = |r: &ByteRange| (r.start(), r.end());
-    if large && !ranges.is_sorted_by_key(key) {
-        ranges.to_mut().sort_unstable_by_key(key);
-    }
-    let sorted_disjoint = large && ranges.windows(2).all(|w| w[0].end() <= w[1].start());
+    let mut ranges = Cow::Borrowed(ranges);
+    let disjoint = |rs: &[ByteRange]| rs.windows(2).all(|w| w[0].end() <= w[1].start());
+    let mut sorted_disjoint = large && disjoint(&ranges);
+    let mut unordered = large && !sorted_disjoint && !ranges.is_sorted();
+    let mut seen = false;
     move |span| {
+        if ranges.is_empty() {
+            return true;
+        }
+        // A single candidate costs one scan. Only sort for repeated queries.
+        if unordered && seen {
+            let mut ordered = ranges.to_vec();
+            if ordered.iter().rev().is_sorted() {
+                ordered.reverse();
+            } else {
+                // In-place heapsort keeps the example Wasm small.
+                ordered = BinaryHeap::from(ordered).into_sorted_vec();
+            }
+            sorted_disjoint = disjoint(&ordered);
+            ranges = Cow::Owned(ordered);
+            unordered = false;
+        }
+        seen = true;
         let compare = |r: &ByteRange| {
             // Cursors include both token edges. Nonempty selections need overlapping bytes.
             let cursor = r.start() == r.end();
@@ -236,7 +255,7 @@ fn range_filter(ranges: &[ByteRange]) -> impl Fn(ByteRange) -> bool + '_ {
         if sorted_disjoint {
             ranges.binary_search_by(compare).is_ok()
         } else {
-            ranges.is_empty() || ranges.iter().any(|r| compare(r) == Equal)
+            ranges.iter().any(|r| compare(r) == Equal)
         }
     }
 }
