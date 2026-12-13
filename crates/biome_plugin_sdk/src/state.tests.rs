@@ -456,3 +456,38 @@ fn debug_actions_share_one_getter_and_other_capabilities_emit_none() {
     crate::generate_plugin_code!(@debug_getter Stub; fix_all debug_formatter_ir debug_tree);
     assert_eq!(get_debug_text(), 42);
 }
+
+#[test]
+fn config_ids_survive_out_of_order_inserts_replacements_and_removals() {
+    let mut configs = ConfigIdMap::new();
+    let id = FormatConfigId::from_raw;
+    for key in [7, 1000, 3, 5, 1] {
+        configs.insert(id(key), key);
+    }
+    configs.insert(id(5), 99);
+    configs.remove(id(7));
+    configs.remove(id(4));
+    assert_eq!(configs.get(id(5)), Some(&99));
+    assert_eq!(configs.get(id(7)), None);
+    for key in [1, 3, 1000] {
+        assert_eq!(configs.get(id(key)), Some(&key));
+    }
+    configs.remove(id(5));
+    assert_eq!(configs.get(id(5)), None);
+}
+
+#[test]
+fn utf8_across_block_boundaries_is_validated_before_analysis() {
+    let state = state();
+    for n in [63, 127, 4095] {
+        let mut text = "a".repeat(n).into_bytes();
+        text.extend_from_slice("😀".as_bytes());
+        prepare(&state, REQUEST, &text);
+        assert_eq!(state.lint(1), 1);
+        text.pop();
+        prepare(&state, REQUEST, &text);
+        assert_eq!(state.lint(1), 2);
+        assert_eq!(state.get_lint_diagnostics(), 0);
+        assert!(read(&state, state.get_error_text()).contains("not valid UTF-8"));
+    }
+}

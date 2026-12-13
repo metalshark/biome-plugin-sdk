@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 pub struct Span {
     /// The text, on a single line.
     pub text: String,
-    /// The style of the text. Defaults to `plain`.
-    #[serde(default)]
+    /// The style of the text. Defaults to `plain`, which is omitted on the wire.
+    #[serde(default, skip_serializing_if = "SpanStyle::is_plain")]
     pub style: SpanStyle,
 }
 
@@ -55,4 +55,10 @@ pub enum SpanStyle {
     Code,
     /// Emphasized text.
     Emphasis,
+}
+
+impl SpanStyle {
+    fn is_plain(&self) -> bool {
+        *self == Self::Plain
+    }
 }

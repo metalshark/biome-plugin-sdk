@@ -22,3 +22,6 @@ biome_plugin_types = { workspace = true }
 dprint-core = { version = ">=0.78.0, <=0.80.6", default-features = false, features = ["wasm"] }
 serde       = { workspace = true }
 serde_json  = { workspace = true }
+
+[target.'cfg(all(target_arch = "wasm32", target_feature = "simd128"))'.dependencies]
+simdutf8 = "0.1.5"

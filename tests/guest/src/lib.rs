@@ -78,7 +78,7 @@ impl SyncPluginHandler<Configuration> for SdkGuest {
             return Err(FormatError::new("formatting cancelled"));
         }
         let text = String::from_utf8(request.file_bytes)?;
-        if text.lines().any(|line| line.starts_with('!')) {
+        if syntax(&text).next().is_some() {
             return Err(FormatError::new("a line starts with `!`"));
         }
         Ok((!text.ends_with('\n')).then(|| format!("{text}\n").into_bytes()))
@@ -211,10 +211,16 @@ fn rule_selected(request: &LintRequest) -> bool {
         && !request.skip.iter().any(selects)
 }
 
-// Check ordering once per request. Small or arbitrary selections need no index.
+// Borrow ordered selections. Sort a private copy only for large out-of-order requests.
 fn range_filter(ranges: &[ByteRange]) -> impl Fn(ByteRange) -> bool + '_ {
     use std::cmp::Ordering::{Equal, Greater, Less};
-    let sorted_disjoint = ranges.len() > 8 && ranges.windows(2).all(|w| w[0].end() <= w[1].start());
+    let large = ranges.len() > 8;
+    let mut ranges = std::borrow::Cow::Borrowed(ranges);
+    let key = |r: &ByteRange| (r.start(), r.end());
+    if large && !ranges.is_sorted_by_key(key) {
+        ranges.to_mut().sort_unstable_by_key(key);
+    }
+    let sorted_disjoint = large && ranges.windows(2).all(|w| w[0].end() <= w[1].start());
     move |span| {
         let compare = |r: &ByteRange| {
             // Cursors include both token edges. Nonempty selections need overlapping bytes.
@@ -236,13 +242,16 @@ fn range_filter(ranges: &[ByteRange]) -> impl Fn(ByteRange) -> bool + '_ {
 }
 
 fn syntax(text: &str) -> impl Iterator<Item = ByteRange> + '_ {
-    let mut offset = 0;
-    text.split_inclusive('\n').filter_map(move |line| {
-        let start = offset;
-        offset += line.len();
-        line.starts_with('!')
-            .then(|| ByteRange::new(start as u32, (start + 1) as u32).unwrap())
-    })
+    // Skip clean lines in one search. The first bang may be mid-line.
+    let mut offset = text.find('!').unwrap_or(text.len());
+    text[offset..]
+        .split_inclusive('\n')
+        .filter_map(move |line| {
+            let start = offset;
+            offset += line.len();
+            (line.starts_with('!') && (start == 0 || text.as_bytes()[start - 1] == b'\n'))
+                .then(|| ByteRange::new(start as u32, (start + 1) as u32).unwrap())
+        })
 }
 
 fn syntax_error(range: ByteRange) -> Diagnostic {

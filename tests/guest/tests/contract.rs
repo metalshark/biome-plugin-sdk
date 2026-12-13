@@ -253,9 +253,12 @@ fn many_selections_match_linear_filtering_in_diagnostic_order() {
             }
         })
     });
+    let mut rotated = ranges.clone();
+    rotated.rotate_left(7);
     for selection in [
         ranges.clone(),
         adjacent,
+        rotated,
         ranges.iter().copied().rev().collect(),
         ranges.repeat(2),
     ] {
@@ -271,4 +274,26 @@ fn many_selections_match_linear_filtering_in_diagnostic_order() {
                 .all(|d| d.category.as_deref() == Some("parse"))
         );
     }
+}
+
+#[test]
+fn syntax_skips_clean_lines_and_ignores_mid_line_bangs() {
+    let request = LintRequest::new(LINT_VERSION);
+    let mut text = "é\r\n".repeat(1024);
+    text.push_str("é!!\r\n");
+    assert!(!SdkGuest.lint(&request, input(&text)).unwrap().has_errors);
+    assert_eq!(format(&text, None), None);
+    let start = text.len() as u32;
+    text.push_str("!é\n!");
+    let result = SdkGuest.lint(&request, input(&text)).unwrap();
+    assert!(result.has_errors);
+    assert_eq!(result.diagnostics.len(), 2);
+    assert_eq!(
+        result.diagnostics[0].range,
+        ByteRange::new(start, start + 1)
+    );
+    assert_eq!(
+        result.diagnostics[1].range,
+        ByteRange::new(start + 4, start + 5)
+    );
 }

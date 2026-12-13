@@ -19,6 +19,11 @@ use dprint_core::plugins::{
     SyncHostFormatRequest, SyncPluginHandler,
 };
 
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+use simdutf8::basic::from_utf8;
+#[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+use std::str::from_utf8;
+
 use crate::{AnalysisInput, LINT_VERSION, LintHandler};
 
 /// Which debug output `debug` produces.
@@ -529,7 +534,7 @@ where
         let Some(file_path) = file_path else {
             return self.fail("the host called the action without `set_file_path`".to_string());
         };
-        let text = match String::from_utf8(bytes) {
+        let text = match from_utf8(&bytes) {
             Ok(text) => text,
             Err(_) => return self.fail("the file is not valid UTF-8".to_string()),
         };
@@ -542,7 +547,7 @@ where
         };
         let input = AnalysisInput {
             path: &file_path,
-            text: &text,
+            text,
             config: &resolved.config,
             token: &HostCancellationToken,
         };
@@ -568,7 +573,7 @@ impl CancellationToken for HostCancellationToken {
     }
 }
 
-/// A map keyed by config id.
+/// A sorted map keyed by config id.
 ///
 /// A plugin only holds a few configs at a time, so a vec is used
 /// instead of a hash map in order to keep the plugin small.
@@ -579,22 +584,26 @@ impl<T> ConfigIdMap<T> {
         Self(Vec::new())
     }
 
-    fn get(&self, id: FormatConfigId) -> Option<&T> {
+    fn index(&self, id: FormatConfigId) -> Result<usize, usize> {
         self.0
-            .iter()
-            .find(|(key, _)| *key == id)
-            .map(|(_, value)| value)
+            .binary_search_by_key(&id.as_raw(), |(key, _)| key.as_raw())
+    }
+
+    fn get(&self, id: FormatConfigId) -> Option<&T> {
+        self.index(id).ok().map(|i| &self.0[i].1)
     }
 
     fn insert(&mut self, id: FormatConfigId, value: T) {
-        match self.0.iter_mut().find(|(key, _)| *key == id) {
-            Some((_, existing)) => *existing = value,
-            None => self.0.push((id, value)),
+        match self.index(id) {
+            Ok(i) => self.0[i].1 = value,
+            Err(i) => self.0.insert(i, (id, value)),
         }
     }
 
     fn remove(&mut self, id: FormatConfigId) {
-        self.0.retain(|(key, _)| *key != id);
+        if let Ok(i) = self.index(id) {
+            self.0.remove(i);
+        }
     }
 }
 

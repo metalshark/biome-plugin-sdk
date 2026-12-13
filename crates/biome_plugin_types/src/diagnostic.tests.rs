@@ -7,14 +7,23 @@ fn minimal_diagnostic_omits_empty_fields() {
     let diagnostic = Diagnostic::new(Severity::Warning, vec![Span::plain("message")]);
     assert_eq!(
         serde_json::to_value(&diagnostic).unwrap(),
-        json!({ "severity": "warning", "message": [{ "text": "message", "style": "plain" }] })
+        json!({ "severity": "warning", "message": [{ "text": "message" }] })
     );
 }
 
 #[test]
-fn span_style_defaults_to_plain() {
-    let span: Span = serde_json::from_value(json!({ "text": "a" })).unwrap();
-    assert_eq!(span, Span::plain("a"));
+fn compact_spans_preserve_old_payloads_and_non_default_styles() {
+    let old = json!({ "text": "é", "style": "plain" });
+    let span: Span = serde_json::from_value(old).unwrap();
+    assert_eq!(span, Span::plain("é"));
+    let compact = serde_json::to_value(&span).unwrap();
+    assert_eq!(compact, json!({ "text": "é" }));
+    assert_eq!(serde_json::from_value::<Span>(compact).unwrap(), span);
+
+    for styled in [Span::code("é"), Span::emphasis("é")] {
+        let value = serde_json::to_value(&styled).unwrap();
+        assert_eq!(serde_json::from_value::<Span>(value).unwrap(), styled);
+    }
 }
 
 #[test]
