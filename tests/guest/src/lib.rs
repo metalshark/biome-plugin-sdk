@@ -95,6 +95,7 @@ impl LintHandler<Configuration> for SdkGuest {
                 "0.0.0",
                 "Disallows `thing`.",
             )
+            .with_recommended(true)
             .with_fix(FixKind::Safe),
         ])
     }
@@ -183,7 +184,8 @@ impl LintHandler<Configuration> for SdkGuest {
         &mut self,
         input: AnalysisInput<'_, Configuration>,
     ) -> Result<String, String> {
-        Ok(format!("[{:?}, hard_line_break]", input.text.trim_end()))
+        let body = input.text.strip_suffix('\n').unwrap_or(input.text);
+        Ok(format!("[{body:?}, hard_line_break]"))
     }
 
     fn config_issues(
@@ -212,7 +214,7 @@ fn rule_selected(request: &LintRequest) -> bool {
 // Check ordering once per request. Small or arbitrary selections need no index.
 fn range_filter(ranges: &[ByteRange]) -> impl Fn(ByteRange) -> bool + '_ {
     use std::cmp::Ordering::{Equal, Greater, Less};
-    let sorted_disjoint = ranges.len() > 8 && ranges.windows(2).all(|w| w[0].end() < w[1].start());
+    let sorted_disjoint = ranges.len() > 8 && ranges.windows(2).all(|w| w[0].end() <= w[1].start());
     move |span| {
         let compare = |r: &ByteRange| {
             // Cursors include both token edges. Nonempty selections need overlapping bytes.

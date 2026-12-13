@@ -18,18 +18,50 @@ fn input(text: &str) -> AnalysisInput<'_, Configuration> {
     }
 }
 
-#[test]
-fn a_range_request_never_reformats_the_whole_file() {
+fn format(text: &str, range: Option<std::ops::Range<usize>>) -> Option<Vec<u8>> {
     let request = SyncFormatRequest {
         file_path: Path::new("example.sdk"),
-        file_bytes: b"hello".to_vec(),
+        file_bytes: text.as_bytes().to_vec(),
         config_id: FormatConfigId::from_raw(1),
         config: &Configuration {},
-        range: Some(0..2),
+        range,
         token: &NullCancellationToken,
     };
+    SdkGuest.format(request, |_| unreachable!()).unwrap()
+}
+
+#[test]
+fn a_range_request_never_reformats_the_whole_file() {
     assert!(!SdkGuest.plugin_info().supports_range_formatting);
-    assert_eq!(SdkGuest.format(request, |_| unreachable!()).unwrap(), None);
+    assert_eq!(format("hello", Some(0..2)), None);
+}
+
+#[test]
+fn formatter_ir_preserves_all_bytes_before_the_final_line_break() {
+    for text in ["é  ", "abc\t", "abc\n\n", "abc\r\n", "abc\n", ""] {
+        let bytes = format(text, None).unwrap_or_else(|| text.as_bytes().to_vec());
+        let formatted = std::str::from_utf8(&bytes).unwrap();
+        let body = formatted.strip_suffix('\n').unwrap();
+        let ir = SdkGuest.debug_formatter_ir(input(text)).unwrap();
+        assert_eq!(ir, format!("[{body:?}, hard_line_break]"));
+        assert_eq!(format(formatted, None), None);
+        assert_eq!(SdkGuest.debug_formatter_ir(input(formatted)).unwrap(), ir);
+    }
+}
+
+#[test]
+fn recommended_rule_runs_by_default() {
+    let info = SdkGuest.lint_info(&LintInfoRequest::new(LINT_VERSION));
+    let rule = &info.rules[0];
+    assert!(rule.recommended);
+    let result = SdkGuest
+        .lint(&LintRequest::default(), input("thing"))
+        .unwrap();
+    assert_eq!(result.diagnostics.len(), 1);
+    assert_eq!(
+        result.diagnostics[0].category.as_deref(),
+        Some(format!("lint/{}/{}", rule.group, rule.name).as_str())
+    );
 }
 
 #[test]
@@ -201,6 +233,15 @@ fn many_selections_match_linear_filtering_in_diagnostic_order() {
             ByteRange::new(offset + a, offset + b).unwrap()
         })
         .collect();
+    // Splitting a nonempty range preserves its coverage and adds a touching pair.
+    let mut adjacent = ranges.clone();
+    adjacent.splice(
+        1..2,
+        [
+            ByteRange::new(11, 13).unwrap(),
+            ByteRange::new(13, 14).unwrap(),
+        ],
+    );
     let mut expected = all;
     expected.diagnostics.retain(|d| {
         let span = d.range.unwrap();
@@ -214,6 +255,7 @@ fn many_selections_match_linear_filtering_in_diagnostic_order() {
     });
     for selection in [
         ranges.clone(),
+        adjacent,
         ranges.iter().copied().rev().collect(),
         ranges.repeat(2),
     ] {
