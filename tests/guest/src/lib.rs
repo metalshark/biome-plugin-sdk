@@ -3,8 +3,7 @@
 //! Formatting appends a final newline. The rule `style/noThing` reports every
 //! `thing`. In this toy language `item` means the same thing, so replacing it
 //! is safe. Fixes are whole-file only. A line starting with `!`
-//! is a syntax error. Every option is unknown, so each is a configuration
-//! issue.
+//! is a syntax error. Both hosts reject unknown options.
 
 use biome_plugin_sdk::types::{
     Analysis, AnalysisCategory, ByteRange, ConfigIssue, Diagnostic, FixKind, FixMode, LintInfo,
@@ -109,6 +108,7 @@ impl LintHandler<Configuration> for SdkGuest {
             return Err("lint cancelled".into());
         }
         let limit = request.max_diagnostics.map_or(usize::MAX, |n| n as usize);
+        let in_scope = range_filter(&request.ranges);
         let mut diagnostics = Vec::new();
         // Filtering diagnostics must preserve the parse status.
         let mut errors = syntax(input.text).peekable();
@@ -116,7 +116,7 @@ impl LintHandler<Configuration> for SdkGuest {
         if wants(request, AnalysisCategory::Syntax) {
             diagnostics.extend(
                 errors
-                    .filter(|r| in_scope(request, *r))
+                    .filter(|r| in_scope(*r))
                     .take(limit)
                     .map(syntax_error),
             );
@@ -127,7 +127,7 @@ impl LintHandler<Configuration> for SdkGuest {
                 .match_indices("thing")
                 .filter_map(|(start, word)| {
                     let range = ByteRange::new(start as u32, (start + word.len()) as u32)?;
-                    in_scope(request, range).then_some(range)
+                    in_scope(range).then_some(range)
                 });
             for range in matches.take(limit - diagnostics.len()) {
                 diagnostics.push(
@@ -193,7 +193,7 @@ impl LintHandler<Configuration> for SdkGuest {
         _config: &Configuration,
     ) -> Vec<ConfigIssue> {
         raw.keys()
-            .map(|key| ConfigIssue::new(vec![key.clone()], Severity::Warning, "Unknown option."))
+            .map(|key| ConfigIssue::new(vec![key.clone()], Severity::Error, "Unknown option."))
             .collect()
     }
 }
@@ -209,16 +209,28 @@ fn rule_selected(request: &LintRequest) -> bool {
         && !request.skip.iter().any(selects)
 }
 
-fn in_scope(request: &LintRequest, span: ByteRange) -> bool {
-    request.ranges.is_empty()
-        || request.ranges.iter().any(|r| {
-            if r.start() == r.end() {
-                // A cursor can touch either edge of a token.
-                (span.start()..=span.end()).contains(&r.start())
+// Check ordering once per request. Small or arbitrary selections need no index.
+fn range_filter(ranges: &[ByteRange]) -> impl Fn(ByteRange) -> bool + '_ {
+    use std::cmp::Ordering::{Equal, Greater, Less};
+    let sorted_disjoint = ranges.len() > 8 && ranges.windows(2).all(|w| w[0].end() < w[1].start());
+    move |span| {
+        let compare = |r: &ByteRange| {
+            // Cursors include both token edges. Nonempty selections need overlapping bytes.
+            let cursor = r.start() == r.end();
+            if r.end() < span.start() || (!cursor && r.end() == span.start()) {
+                Less
+            } else if r.start() > span.end() || (!cursor && r.start() == span.end()) {
+                Greater
             } else {
-                r.start() < span.end() && span.start() < r.end()
+                Equal
             }
-        })
+        };
+        if sorted_disjoint {
+            ranges.binary_search_by(compare).is_ok()
+        } else {
+            ranges.is_empty() || ranges.iter().any(|r| compare(r) == Equal)
+        }
+    }
 }
 
 fn syntax(text: &str) -> impl Iterator<Item = ByteRange> + '_ {

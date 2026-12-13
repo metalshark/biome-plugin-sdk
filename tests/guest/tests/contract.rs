@@ -178,6 +178,7 @@ fn unknown_options_reach_both_hosts_and_clear_on_reconfiguration() {
     let issues = SdkGuest.config_issues(&raw, &global, &resolved.config);
     assert_eq!(issues.len(), 1);
     assert_eq!(issues[0].path, ["typo"]);
+    assert_eq!(issues[0].severity, biome_plugin_sdk::types::Severity::Error);
     raw.clear();
     let valid = SdkGuest.resolve_config(raw.clone(), &global);
     assert!(valid.diagnostics.is_empty());
@@ -186,4 +187,46 @@ fn unknown_options_reach_both_hosts_and_clear_on_reconfiguration() {
             .config_issues(&raw, &global, &valid.config)
             .is_empty()
     );
+}
+
+#[test]
+fn many_selections_match_linear_filtering_in_diagnostic_order() {
+    let text = "!é thing\n".repeat(24);
+    let request = LintRequest::new(LINT_VERSION);
+    let all = SdkGuest.lint(&request, input(&text)).unwrap();
+    let ranges: Vec<_> = (0..24)
+        .map(|line| {
+            let (a, b) = [(0, 1), (1, 4), (4, 4), (5, 6), (9, 9), (3, 4)][line % 6];
+            let offset = line as u32 * 10;
+            ByteRange::new(offset + a, offset + b).unwrap()
+        })
+        .collect();
+    let mut expected = all;
+    expected.diagnostics.retain(|d| {
+        let span = d.range.unwrap();
+        ranges.iter().any(|r| {
+            if r.start() == r.end() {
+                (span.start()..=span.end()).contains(&r.start())
+            } else {
+                r.start() < span.end() && span.start() < r.end()
+            }
+        })
+    });
+    for selection in [
+        ranges.clone(),
+        ranges.iter().copied().rev().collect(),
+        ranges.repeat(2),
+    ] {
+        let scoped = request.clone().with_ranges(selection);
+        assert_eq!(SdkGuest.lint(&scoped, input(&text)).unwrap(), expected);
+        let skipped = scoped.with_skip(vec!["style".into()]);
+        assert!(
+            SdkGuest
+                .lint(&skipped, input(&text))
+                .unwrap()
+                .diagnostics
+                .iter()
+                .all(|d| d.category.as_deref() == Some("parse"))
+        );
+    }
 }
