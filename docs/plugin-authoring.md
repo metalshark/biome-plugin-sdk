@@ -42,6 +42,11 @@ Build SDK plugins for `wasm32-unknown-unknown`. Switching to `wasm32-wasip1`
 can produce a valid Wasm file without the SDK's plugin exports. Check for
 `dprint_plugin_version_4` and `biome_plugin_version_1` in the final module.
 
+For hosts that support Wasm SIMD, build with
+`RUSTFLAGS="-C target-feature=+simd128"` to accelerate UTF-8 validation of
+analysis inputs. The default build keeps scalar validation for portability.
+Test the resulting module in every host you support.
+
 The Biome fork's newer loader can also run legacy schema 3 formatters
 (formatting only) and accepts selected `wasi_snapshot_preview1` imports.
 These provide no access to host files, environment variables or networking.
@@ -151,8 +156,9 @@ Use `quickFix`, `source`, `refactor`, `other` or a dotted subtype such as
 - **Work skipped.** Exercise a narrow range on a file with many warnings.
   Check `actions` and the diagnostic budget before computing edits. Keep
   the reporting budget separate from fix eligibility. The example uses
-  binary search for more than eight sorted, non-overlapping ranges, including
-  adjacent ranges. Small, overlapping or unordered selections use a linear scan.
+  binary search for more than eight non-overlapping ranges, including adjacent
+  ranges. It sorts a copy only when needed. Small or overlapping selections
+  use a linear scan.
 - **Work reused.** Validate rule options during configuration resolution.
   Reuse file-wide computations within a request. When caching across calls,
   include the text and effective options in the key. Test the same path
