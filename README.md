@@ -97,12 +97,12 @@ diagnostics. The script uses disposable dprint fixtures.
 | Missing `arena_pool` or an unexpected field | Run `cargo tree -e features -i dprint-core` in the plugin. Match the SDK's `formatting` feature to the resolved dprint features. |
 | Native tests pass but the host sees no plugin | Build a `cdylib` for `wasm32-unknown-unknown`. The SDK emits no plugin exports for native or WASI targets. |
 | Formatting works but a fix is unavailable | Check the host supports the lint extension, the macro lists `fix_all`, the handler implements it and the rule declares its fix kind. |
-| A host test passes instantly | Check the selected test count and module path. The fork can skip absent guests. Use `--biome` to build and check the fixture first. |
+| A host test passes instantly | Check the selected test count and module path. The fork can skip absent guests. Use `--biome` to build the guest and fail on a skipped fixture. |
 
 ## CI
 
 CI checks formatting, runs tests and Clippy across the workspace with
-`dprint-core` 0.78.0, 0.80.0 and 0.80.6, and exercises the guest built with
+`dprint-core` 0.78.0, 0.79.0, 0.80.0 and 0.80.6, and exercises the guest built with
 0.80.0 in dprint. The Biome integration check runs locally.
 
 ## Licence

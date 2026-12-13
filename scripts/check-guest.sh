@@ -67,6 +67,6 @@ if $dprint; then
 fi
 if $biome; then
   BIOME_PLUGIN_TEST_GUESTS="$guest_dir" cargo test --manifest-path "$BIOME_DIR/Cargo.toml" \
-    -p biome_plugin_host --test guests sdk_guest_runs_every_capability -- --exact --nocapture |
-    awk '{ print } /test result: ok. 1 passed/ { passed = 1 } END { exit !passed }'
+    -p biome_plugin_host --test guests sdk_guest_runs_every_capability -- --exact --nocapture 2>&1 |
+    awk -f scripts/verify-host.awk
 fi

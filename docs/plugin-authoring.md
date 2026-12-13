@@ -51,7 +51,8 @@ A Wasm start section is allowed, but a command exporting `_start` without
 The fork defaults to 16 MiB of source text and a 256 MiB ceiling per SDK
 instance, shared by linear memory and the Wasm GC heap. Only WASI modules
 declaring at least 128 MiB of initial linear memory get the 1.5 GiB ceiling.
-These are host limits. No SDK flag is needed.
+For `format` and `fix_all`, the fork rejects output larger than twice the
+input byte length plus 1 MiB.
 
 If embedded formatting returns `Ok(None)`, preserve the embedded text and
 continue formatting the surrounding document.
@@ -95,12 +96,15 @@ verify a known warning. Test that schema defaults match the resolved defaults.
 | Fix | Respect the requested mode. The default is safe. Suppression mode inserts comments only in languages that support them. | Set `maxDiagnostics` to zero. Apply all eligible fixes, then check the remaining parse status. |
 | Configuration | Use dprint diagnostics for dprint options. If exporting `config_issues`, return the structured path to each bad key. | Try an unknown key, then a valid configuration on the same instance. |
 
-Biome sends `maxDiagnostics` even for whole-file syntax checks. These use
-`syntax_diagnostics`, which forwards the limit to `lint` by default. The SDK
-caps an override's output and keeps `has_errors` even at zero. Ranges, rule
-filters, actions or fix options send the original request straight to `lint`.
-SDK revision `d6f8512` routes capped checks directly to `lint`. Keep syntax
-handling there when supporting that revision.
+Biome rejects a plugin if it reports any dprint configuration diagnostic.
+For a recoverable warning, return only a structured `ConfigIssue`. The
+example rejects unknown keys in both hosts.
+
+The SDK caps diagnostic output for lint, syntax and fixes. It preserves
+`has_errors` and fixed text even at zero. Biome sends `maxDiagnostics` even
+for whole-file syntax checks. These use `syntax_diagnostics`, which forwards
+the limit to `lint` by default. Ranges, filters, actions or fix options send
+the original request straight to `lint`.
 
 The example opts out of ranged fixes and suppression edits. It still returns
 analysis for unchanged text. It does not implement editor actions.
@@ -118,12 +122,18 @@ cursor. The example includes tokens touching the cursor at either edge.
 For nonempty selections it requires overlapping bytes. Test start, end and
 adjacent positions, and use the same rule for diagnostics and actions.
 Range selection is plugin policy. Edits always use half-open byte offsets.
+Biome rejects the entire analysis if a range splits a UTF-8 character or
+exceeds the text, or if edits in one action or diff overlap or are unsorted.
+Use `quickFix`, `source`, `refactor`, `other` or a dotted subtype such as
+`source.fixAll` for action kinds.
 
 ## Keep expensive work proportional to the request
 
 - **Work skipped.** Exercise a narrow range on a file with many warnings.
   Check `actions` and the diagnostic budget before computing edits. Keep
-  the reporting budget separate from fix eligibility.
+  the reporting budget separate from fix eligibility. The example uses
+  binary search for more than eight sorted, separated ranges and a linear
+  scan for small, touching, overlapping or unordered selections.
 - **Work reused.** Validate rule options during configuration resolution.
   Reuse file-wide computations within a request. When caching across calls,
   include the text and effective options in the key. Test the same path

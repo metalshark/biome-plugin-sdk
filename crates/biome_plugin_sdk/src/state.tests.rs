@@ -93,10 +93,12 @@ impl LintHandler<Config> for Handler {
         match input.text {
             "" => Ok(Analysis::new()),
             "fail" => Err("lint failed".to_string()),
-            _ => Ok(Analysis::new().with_diagnostics(vec![Diagnostic::new(
-                Severity::Warning,
-                vec![Span::plain(input.path.to_string_lossy())],
-            )])),
+            _ => Ok(Analysis::new()
+                .with_has_errors(input.text.starts_with('!'))
+                .with_diagnostics(vec![Diagnostic::new(
+                    Severity::Warning,
+                    vec![Span::plain(input.path.to_string_lossy())],
+                )])),
         }
     }
 
@@ -264,7 +266,7 @@ fn an_override_resolves_only_the_effective_config_and_never_replaces_the_base() 
 fn syntax_options_reach_lint_unchanged() {
     for option in [
         r#""ranges":[{"start":3,"end":4}]"#,
-        r#""maxDiagnostics":0,"ranges":[{"start":3,"end":4}]"#,
+        r#""maxDiagnostics":1,"ranges":[{"start":3,"end":4}]"#,
         r#""skip":["group/rule"]"#,
         r#""only":["group"]"#,
         r#""actions":true"#,
@@ -344,6 +346,35 @@ fn fix_all_reports_the_fixed_text_and_its_diagnostics() {
     assert_eq!(state.fix_all(1), 0);
     assert_eq!(state.get_fixed_text(), 0);
     assert_ne!(state.get_lint_diagnostics(), 0);
+}
+
+#[test]
+fn exports_cap_unfiltered_results_without_losing_fixes_or_parse_status() {
+    let state = state();
+    let request = r#"{"version":1,"maxDiagnostics":0}"#;
+    prepare(&state, REQUEST, b"x");
+    assert_eq!(state.lint(1), 1);
+    prepare(&state, request, b"x");
+    assert_eq!(state.lint(1), 0);
+    assert_eq!(state.get_lint_diagnostics(), 0);
+
+    let scoped = r#"{"categories":["syntax"],"ranges":[{"start":0,"end":1}],"maxDiagnostics":0}"#;
+    prepare(&state, scoped, b"!");
+    assert_eq!(state.lint(1), 1);
+    let analysis: Analysis =
+        serde_json::from_str(&read(&state, state.get_lint_diagnostics())).unwrap();
+    assert!(analysis.has_errors);
+    assert!(analysis.diagnostics.is_empty());
+
+    for (text, expected) in [("éx", 1), ("éy", 0)] {
+        prepare(&state, request, text.as_bytes());
+        assert_eq!(state.fix_all(1), expected);
+        let fixed = read(&state, state.get_fixed_text());
+        assert_eq!(fixed, if expected == 1 { "éy" } else { "" });
+        let analysis: Analysis =
+            serde_json::from_str(&read(&state, state.get_lint_diagnostics())).unwrap();
+        assert_eq!(analysis, Analysis::new());
+    }
 }
 
 #[test]

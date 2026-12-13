@@ -90,7 +90,9 @@ pub trait LintHandler<Config> {
     fn lint_info(&mut self, request: &LintInfoRequest) -> LintInfo;
 
     /// Runs the rules and actions the request selects (`lint`). Errors are
-    /// reported to the host as a failed call.
+    /// reported to the host as a failed call. The SDK caps returned diagnostics
+    /// at `max_diagnostics`. Stop building them early where possible and keep
+    /// `has_errors` accurate even when the limit is zero.
     fn lint(
         &mut self,
         request: &LintRequest,
@@ -137,6 +139,8 @@ pub trait LintHandler<Config> {
 
     /// Returns structured problems with the configuration
     /// (`get_config_issues`). Needs the `config_issues` capability.
+    /// Biome treats every dprint configuration diagnostic as fatal. Use
+    /// structured warnings alone for issues that allow the plugin to load.
     fn config_issues(
         &mut self,
         raw: &ConfigKeyMap,

@@ -423,8 +423,9 @@ impl Action {
 /// The kind of a code action, as an editor code action kind such as
 /// `quickFix` or `source.fixAll.myRule`.
 ///
-/// The kind is an open string. The host accepts a kind that starts with
-/// `quickFix`, `source.fixAll` or `other`, and appends `.biome` to it.
+/// The host accepts `quickFix`, `source`, `refactor` and `other`, including
+/// dot-separated subtypes such as `source.fixAll` and `refactor.extract`.
+/// Biome maps these to editor action kinds and adds its own `.biome` suffix.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]

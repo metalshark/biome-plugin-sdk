@@ -402,6 +402,13 @@ fn is_whole_file_syntax(request: &LintRequest) -> bool {
         && request.fix_mode.is_none()
 }
 
+// Handlers can stop reporting early. Enforce the budget even when they don't.
+fn cap_diagnostics(analysis: &mut Analysis, request: &LintRequest) {
+    if let Some(limit) = request.max_diagnostics {
+        analysis.diagnostics.truncate(limit as usize);
+    }
+}
+
 /// The lint extension.
 impl<Plugin, Config> PluginState<Plugin, Config>
 where
@@ -435,16 +442,13 @@ where
 
     pub fn lint(&self, config_id: u32) -> u32 {
         self.analyze(config_id, |plugin, request, input| {
-            let analysis = if is_whole_file_syntax(request) {
+            let mut analysis = if is_whole_file_syntax(request) {
                 let _restore = RestoreSyntaxLimit(SYNTAX_LIMIT.replace(request.max_diagnostics));
-                let mut analysis = plugin.syntax_diagnostics(input)?;
-                if let Some(limit) = request.max_diagnostics {
-                    analysis.diagnostics.truncate(limit as usize);
-                }
-                analysis
+                plugin.syntax_diagnostics(input)?
             } else {
                 plugin.lint(request, input)?
             };
+            cap_diagnostics(&mut analysis, request);
             if analysis.diagnostics.is_empty() && !analysis.has_errors {
                 return Ok(0);
             }
@@ -459,7 +463,8 @@ where
 
     pub fn fix_all(&self, config_id: u32) -> u32 {
         self.analyze(config_id, |plugin, request, input| {
-            let outcome = plugin.fix_all(request, input)?;
+            let mut outcome = plugin.fix_all(request, input)?;
+            cap_diagnostics(&mut outcome.analysis, request);
             self.store_analysis(&outcome.analysis)?;
             let Some(text) = outcome.text else {
                 return Ok(0);
